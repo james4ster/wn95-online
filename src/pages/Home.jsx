@@ -745,61 +745,83 @@ function LeagueGazette({
     )?.[0] || team;
 
     useEffect(() => {
-      if (!teamCode) return;
-      setFeaturedSrc(null);
-      setUseBanner(false);
-    
-      const isOffseason = currentSeason?.status === 'offseason';
-      const daysSinceEnd = currentSeason?.end_date
-        ? (Date.now() - new Date(currentSeason.end_date).getTime()) / 86400000
-        : null;
-      const inDiscordWindow = isOffseason && daysSinceEnd != null && daysSinceEnd >= 3;
-    
-      if (edition?.champion_team && currentSeason?.status === 'playoffs') {
-        setFeaturedSrc(`/assets/team-art/champ/${teamCode}.png`);
+  setFeaturedSrc(null);
+  setUseBanner(false);
+
+  const isOffseason = currentSeason?.status === 'offseason';
+  const daysSinceEnd = currentSeason?.end_date
+    ? (Date.now() - new Date(currentSeason.end_date).getTime()) / 86400000
+    : null;
+  const inDiscordWindow = isOffseason && daysSinceEnd != null && daysSinceEnd >= 3;
+
+  // Champion art (needs a team code)
+  if (edition?.champion_team && currentSeason?.status === 'playoffs') {
+    if (teamCode) setFeaturedSrc(`/assets/team-art/champ/${teamCode}.png`);
+    else setUseBanner(true);
+    return;
+  }
+
+  // Offseason art: no team code needed, skips to the next file if one fails
+  if (inDiscordWindow) {
+    if (OFFSEASON_ART_FILES.length === 0) {
+      setUseBanner(true);
+      return;
+    }
+
+    // ── Change this string any time you want to force a new daily pick for everyone
+    const ART_CACHE_BUST = 'v6';
+
+    const editionDate =
+      edition?.date ||
+      new Date(Date.now() - 11 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const seed = `${editionDate}-${leagueLabel}-${ART_CACHE_BUST}`;
+    const hash = [...seed].reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 0);
+
+    let cancelled = false;
+    const tryLoad = (offset) => {
+      if (cancelled) return;
+      if (offset >= OFFSEASON_ART_FILES.length) {
+        setUseBanner(true);
         return;
       }
-    
-      if (inDiscordWindow) {
-        if (OFFSEASON_ART_FILES.length > 0) {
-          // Seed with today's date string + league label so all clients
-          // pick the same image for the full calendar day
-
-          // ── Change this string any time you want to force a new daily pick for everyone
-          const ART_CACHE_BUST = 'v6';
-
-          const editionDate = edition?.date || new Date(Date.now() - 11 * 60 * 60 * 1000).toISOString().slice(0, 10);
-          const seed = `${editionDate}-${leagueLabel}-${ART_CACHE_BUST}`;
-          // Simple deterministic hash → index
-          const hash = [...seed].reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 0);
-          const pick = OFFSEASON_ART_FILES[hash % OFFSEASON_ART_FILES.length];
-          setFeaturedSrc(pick);
-        } else {
-          setUseBanner(true);
-        }
-        return;
-      }
-    
-      // In-season / early-offseason: team-keyed random art probe
-      let cancelled = false;
-      const found = [];
-      const check = (n) => {
-        if (cancelled) return;
-        if (n > 10) {
-          found.length > 0
-            ? setFeaturedSrc(found[Math.floor(Math.random() * found.length)])
-            : setUseBanner(true);
-          return;
-        }
-        const url = `/assets/team-art/random/${teamCode}${n}.png`;
-        const img = new Image();
-        img.onload = () => { if (!cancelled) { found.push(url); check(n + 1); } };
-        img.onerror = () => { if (!cancelled) check(n + 1); };
-        img.src = url;
+      const url = OFFSEASON_ART_FILES[(hash + offset) % OFFSEASON_ART_FILES.length];
+      const img = new Image();
+      img.onload = () => { if (!cancelled) setFeaturedSrc(url); };
+      img.onerror = () => {
+        console.warn('[Gazette] offseason art failed to load:', url);
+        tryLoad(offset + 1);
       };
-      check(1);
-      return () => { cancelled = true; };
-    }, [teamCode, edition?.champion_team, currentSeason?.status, currentSeason?.end_date, leagueLabel, edition?.date]);
+      img.src = url;
+    };
+    tryLoad(0);
+    return () => { cancelled = true; };
+  }
+
+  // In-season / early-offseason: team-keyed random art probe (needs a team code)
+  if (!teamCode) {
+    setUseBanner(true);
+    return;
+  }
+
+  let cancelled = false;
+  const found = [];
+  const check = (n) => {
+    if (cancelled) return;
+    if (n > 10) {
+      found.length > 0
+        ? setFeaturedSrc(found[Math.floor(Math.random() * found.length)])
+        : setUseBanner(true);
+      return;
+    }
+    const url = `/assets/team-art/random/${teamCode}${n}.png`;
+    const img = new Image();
+    img.onload = () => { if (!cancelled) { found.push(url); check(n + 1); } };
+    img.onerror = () => { if (!cancelled) check(n + 1); };
+    img.src = url;
+  };
+  check(1);
+  return () => { cancelled = true; };
+}, [teamCode, edition?.champion_team, currentSeason?.status, currentSeason?.end_date, leagueLabel, edition?.date]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -956,7 +978,7 @@ function LeagueGazette({
                           ? 'si-hero-champ'
                           : 'si-hero-featured'
                       }
-                      onError={() => setUseBanner(true)}
+                      onError={() => { setFeaturedSrc(null); setUseBanner(true); }}
                     />
                   ) : (
                     <img

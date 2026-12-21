@@ -536,7 +536,7 @@ function Spotlight({
               e.currentTarget.style.display = 'none';
             }}
           />
-          <span className="sl-team">{t.code}</span>
+          <span className="sl-team sl-name">{t.code}</span>
           <span className="sl-val sl-val-shame">{t.gp} GP</span>
         </div>
       ));

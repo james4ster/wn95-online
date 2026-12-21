@@ -472,13 +472,13 @@ function Spotlight({
           <span className="sl-rank">#{i + 1}</span>
           <img
             src={`/assets/teamLogos/${s.team}.png`}
-            alt=""
+            alt={s.team}
+            title={s.team}
             className="sl-logo"
             onError={(e) => {
               e.currentTarget.style.display = 'none';
             }}
           />
-          <span className="sl-team">{s.team}</span>
           <div className="sl-dots">
             {Array.from({ length: Math.min(s.count, 10) }, (_, j) => (
               <span key={j} className="sl-dot sl-dot-l" />
@@ -2983,7 +2983,14 @@ form.sort((a, b) => b.pct - a.pct);
         .sl-row .sl-team {
   flex: 0 0 3.2em;   /* just wide enough for the 3-letter code */
 }
-
+        .sl-row .sl-val {
+          margin-left: auto;   /* pins values to the right on every tab */
+          text-align: right;
+        }
+        
+        .sl-row .sl-dots {
+          margin-left: 10px;   /* raise to move dots further right */
+        }
 
         /* ── Transactions ── */
         .tx-body{padding:.12rem 0;}

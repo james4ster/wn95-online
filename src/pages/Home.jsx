@@ -506,7 +506,7 @@ function Spotlight({
               e.currentTarget.style.display = 'none';
             }}
           />
-          <span className="sl-team">
+          <span className="sl-team sl-name">
             {s.name.trim().split(' ').slice(-1)[0]}
           </span>
           <span className="sl-val sl-val-hot">{s.pts}</span>
@@ -2991,6 +2991,13 @@ form.sort((a, b) => b.pct - a.pct);
         .sl-row .sl-dots {
           margin-left: 10px;   /* raise to move dots further right */
         }
+        .sl-row .sl-name {
+          flex: 1 1 auto;
+          width: auto;
+          max-width: none;
+          min-width: 0;
+        }
+        
 
         /* ── Transactions ── */
         .tx-body{padding:.12rem 0;}

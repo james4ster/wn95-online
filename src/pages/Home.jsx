@@ -2975,6 +2975,23 @@ form.sort((a, b) => b.pct - a.pct);
         .sl-scorer-label { font-family:'Press Start 2P',monospace; font-size:6px; color:rgba(255,255,255,.25); letter-spacing:1px; }
         .sl-pts { color:#FFD700 !important; text-shadow:0 0 8px rgba(255,215,0,.4); }
 
+        .sl-row .sl-team {
+  flex: 0 0 3.2em;   /* just wide enough for the 3-letter code */
+}
+
+.sl-row .sl-dots {
+  display: flex;
+  flex-wrap: nowrap; /* no line break */
+  flex-shrink: 0;    /* don't get squeezed */
+  gap: 2px;
+  margin-left: 0;    /* sit right after the team name */
+}
+
+.sl-row .sl-val {
+  margin-left: auto; /* record stays on the right */
+  white-space: nowrap;
+}
+
         /* ── Transactions ── */
         .tx-body{padding:.12rem 0;}
         .tx-ph{display:flex;flex-direction:column;align-items:center;gap:.28rem;padding:.62rem .8rem;}

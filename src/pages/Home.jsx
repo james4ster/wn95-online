@@ -412,13 +412,13 @@ function Spotlight({
           <span className="sl-rank">#{i + 1}</span>
           <img
             src={`/assets/teamLogos/${t.team}.png`}
-            alt=""
+            alt={t.team}
+            title={t.team}
             className="sl-logo"
             onError={(e) => {
               e.currentTarget.style.display = 'none';
             }}
           />
-          <span className="sl-team">{t.team}</span>
           <div className="sl-dots">
             {t.last10.map((r, j) => (
   <span key={j} className={`sl-dot sl-dot-${r.toLowerCase()}`} />
@@ -443,13 +443,13 @@ function Spotlight({
           <span className="sl-rank">#{i + 1}</span>
           <img
             src={`/assets/teamLogos/${s.team}.png`}
-            alt=""
+            alt={s.team}
+            title={s.team}
             className="sl-logo"
             onError={(e) => {
               e.currentTarget.style.display = 'none';
             }}
           />
-          <span className="sl-team">{s.team}</span>
           <div className="sl-dots">
             {Array.from({ length: Math.min(s.count, 10) }, (_, j) => (
               <span key={j} className="sl-dot sl-dot-w" />
@@ -2979,18 +2979,6 @@ form.sort((a, b) => b.pct - a.pct);
   flex: 0 0 3.2em;   /* just wide enough for the 3-letter code */
 }
 
-.sl-row .sl-dots {
-  display: flex;
-  flex-wrap: nowrap; /* no line break */
-  flex-shrink: 0;    /* don't get squeezed */
-  gap: 2px;
-  margin-left: 0;    /* sit right after the team name */
-}
-
-.sl-row .sl-val {
-  margin-left: auto; /* record stays on the right */
-  white-space: nowrap;
-}
 
         /* ── Transactions ── */
         .tx-body{padding:.12rem 0;}

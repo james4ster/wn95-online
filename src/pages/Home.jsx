@@ -347,6 +347,13 @@ function PanelHeader({ icon, title, action }) {
   );
 }
 
+const getResult = (code) => {
+  const c = (code || '').toUpperCase();
+  if (c === 'W' || c === 'OTW') return 'W';
+  if (c === 'T') return 'T';
+  return 'L'; // L and OTL
+};
+
 const SL_PANELS = [
   { id: 'hot', icon: '🔥', label: 'HOTTEST TEAMS', sub: 'Best record last 10' },
   {
@@ -413,19 +420,16 @@ function Spotlight({
           />
           <span className="sl-team">{t.team}</span>
           <div className="sl-dots">
-            {t.last10.map((w, j) => (
-              <span
-                key={j}
-                className={`sl-dot ${w ? 'sl-dot-w' : 'sl-dot-l'}`}
-              />
-            ))}
+            {t.last10.map((r, j) => (
+  <span key={j} className={`sl-dot sl-dot-${r.toLowerCase()}`} />
+))}
           </div>
           <span
             className={`sl-val ${
               p.id === 'hot' ? 'sl-val-hot' : 'sl-val-cold'
             }`}
           >
-            {t.w}-{t.l}
+            {t.w}-{t.l}-{t.ties}
           </span>
         </div>
       ));
@@ -2046,55 +2050,39 @@ setNextSeason(nextSeason);
     // Merge — playoff games float to top (most recent activity)
     const games = [...playoffGamesNorm, ...(allGames || [])];
 
-    // ── Win/loss streaks ──────────────────────────────────────────────────
-    const teamHist = {};
-    games.forEach((g) => {
-      const hW = ['W', 'OTW'].includes((g.result_home || '').toUpperCase());
-      const aW = ['W', 'OTW'].includes((g.result_away || '').toUpperCase());
-      if (!teamHist[g.home]) teamHist[g.home] = [];
-      if (!teamHist[g.away]) teamHist[g.away] = [];
-      teamHist[g.home].push({ win: hW });
-      teamHist[g.away].push({ win: aW });
+    // ── Win/loss streaks and last 10 ──────────────────────────────────────
+const teamHist = {};
+games
+  .filter((g) => g.result_home && g.result_away) // skip unplayed
+  .forEach((g) => {
+    [[g.home, g.result_home], [g.away, g.result_away]].forEach(([team, code]) => {
+      if (!team) return;
+      (teamHist[team] ||= []).push(getResult(code));
     });
-    const wins = [],
-      losses = [];
-    Object.entries(teamHist).forEach(([team, hist]) => {
-      if (!hist.length) return;
-      const first = hist[0].win;
-      let count = 0;
-      for (const h of hist) {
-        if (h.win === first) count++;
-        else break;
-      }
-      if (first) wins.push({ team, count });
-      else losses.push({ team, count });
-    });
-    wins.sort((a, b) => b.count - a.count);
-    losses.sort((a, b) => b.count - a.count);
-    setWinStreaks(wins.slice(0, 5));
-    setLossStreaks(losses.slice(0, 5));
+  });
 
-    // ── Recent form (last 10) ─────────────────────────────────────────────
-    const last10 = {};
-    games.forEach((g) => {
-      const hW = ['W', 'OTW'].includes((g.result_home || '').toUpperCase());
-      const aW = ['W', 'OTW'].includes((g.result_away || '').toUpperCase());
-      [
-        [g.home, hW],
-        [g.away, aW],
-      ].forEach(([t, w]) => {
-        if (!t) return;
-        if (!last10[t]) last10[t] = [];
-        if (last10[t].length < 10) last10[t].push(w);
-      });
-    });
-    const form = Object.entries(last10)
-      .filter(([, a]) => a.length >= 10)
-      .map(([team, arr]) => {
-        const w = arr.filter(Boolean).length;
-        return { team, w, l: arr.length - w, pct: w / arr.length, last10: arr };
-      });
-    form.sort((a, b) => b.pct - a.pct);
+const wins = [], losses = [];
+Object.entries(teamHist).forEach(([team, hist]) => {
+  const first = hist[0];
+  if (first === 'T') return; // latest game tied, so no active streak
+  const end = hist.findIndex((r) => r !== first);
+  const count = end === -1 ? hist.length : end;
+  (first === 'W' ? wins : losses).push({ team, count });
+});
+wins.sort((a, b) => b.count - a.count);
+losses.sort((a, b) => b.count - a.count);
+setWinStreaks(wins.slice(0, 5));
+setLossStreaks(losses.slice(0, 5));
+
+const form = Object.entries(teamHist)
+  .filter(([, hist]) => hist.length >= 10)
+  .map(([team, hist]) => {
+    const arr = hist.slice(0, 10);
+    const w = arr.filter((r) => r === 'W').length;
+    const ties = arr.filter((r) => r === 'T').length;
+    return { team, w, l: 10 - w - ties, ties, pct: (w + ties / 2) / 10, last10: arr };
+  });
+form.sort((a, b) => b.pct - a.pct);
     setRecentForm({
       hot: form.slice(0, 5),
       cold: [...form].sort((a, b) => a.pct - b.pct).slice(0, 5),
@@ -2967,6 +2955,7 @@ setNextSeason(nextSeason);
         .sl-dot{width:5px;height:5px;border-radius:2px;flex-shrink:0;}
         .sl-dot-w{background:#00CC55;box-shadow:0 0 3px rgba(0,204,85,.5);}
         .sl-dot-l{background:#4477CC;box-shadow:0 0 3px rgba(68,119,204,.4);}
+        .sl-dot-t { background: #8a8f98; }
         .sl-dots-more{font-family:'VT323',monospace;font-size:14px;color:rgba(255,255,255,.3);margin-left:1px;}
         .sl-val{font-family:'Press Start 2P',monospace;font-size:10px;flex-shrink:0;min-width:26px;text-align:right;}
         .sl-val-hot{color:#00CC55;text-shadow:0 0 7px rgba(0,204,85,.4);}

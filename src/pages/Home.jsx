@@ -351,6 +351,7 @@ const getResult = (code) => {
   const c = (code || '').toUpperCase();
   if (c === 'W' || c === 'OTW') return 'W';
   if (c === 'T') return 'T';
+  if (c === 'OTL') return 'OTL';
   return 'L'; // L and OTL
 };
 
@@ -429,7 +430,7 @@ function Spotlight({
               p.id === 'hot' ? 'sl-val-hot' : 'sl-val-cold'
             }`}
           >
-            {t.w}-{t.l}-{t.ties}
+            {t.w}-{t.l}-{t.ties}-{t.otl}
           </span>
         </div>
       ));
@@ -2063,10 +2064,11 @@ games
 
 const wins = [], losses = [];
 Object.entries(teamHist).forEach(([team, hist]) => {
+  const results = hist.map((r) => (r === 'OTL' ? 'L' : r));
   const first = hist[0];
   if (first === 'T') return; // latest game tied, so no active streak
-  const end = hist.findIndex((r) => r !== first);
-  const count = end === -1 ? hist.length : end;
+  const end = results.findIndex((r) => r !== first);
+  const count = end === -1 ? results.length : end;
   (first === 'W' ? wins : losses).push({ team, count });
 });
 wins.sort((a, b) => b.count - a.count);
@@ -2080,7 +2082,9 @@ const form = Object.entries(teamHist)
     const arr = hist.slice(0, 10);
     const w = arr.filter((r) => r === 'W').length;
     const ties = arr.filter((r) => r === 'T').length;
-    return { team, w, l: 10 - w - ties, ties, pct: (w + ties / 2) / 10, last10: arr };
+    const otl = arr.filter((r) => r === 'OTL').length;
+    const l = arr.length - w - ties - otl;
+    return { team, w, l, ties, otl, pct: (w + (ties + otl) / 2) / arr.length, last10: arr };
   });
 form.sort((a, b) => b.pct - a.pct);
     setRecentForm({
@@ -2956,6 +2960,7 @@ form.sort((a, b) => b.pct - a.pct);
         .sl-dot-w{background:#00CC55;box-shadow:0 0 3px rgba(0,204,85,.5);}
         .sl-dot-l{background:#4477CC;box-shadow:0 0 3px rgba(68,119,204,.4);}
         .sl-dot-t { background: #8a8f98; }
+        .sl-dot-otl { background: #FF8C00; }
         .sl-dots-more{font-family:'VT323',monospace;font-size:14px;color:rgba(255,255,255,.3);margin-left:1px;}
         .sl-val{font-family:'Press Start 2P',monospace;font-size:10px;flex-shrink:0;min-width:26px;text-align:right;}
         .sl-val-hot{color:#00CC55;text-shadow:0 0 7px rgba(0,204,85,.4);}

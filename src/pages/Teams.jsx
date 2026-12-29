@@ -453,7 +453,7 @@ export default function Teams() {
       <p className="source-note"><span className="leader-key">★</span> League leader for this season</p>
 
       {loading ? (
-        <div className="notice">LOADING STATS...</div>
+        <div className="notice">LOADING ROSTERS & STATS...</div>
       ) : error ? (
         <div className="notice">COULD NOT LOAD STATS: {error}</div>
       ) : !codes.length ? (

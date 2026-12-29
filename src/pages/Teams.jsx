@@ -1,140 +1,156 @@
-import React, { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import React, { useEffect, useState } from "react";
 import { useLeague } from "../components/LeagueContext";
 import { supabase } from "../utils/supabaseClient";
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-const ovrClass = (o) => {
-  if (o == null) return "";
-  if (o >= 80) return "ovr-elite";
-  if (o >= 65) return "ovr-good";
-  if (o >= 50) return "ovr-avg";
-  return "ovr-low";
-};
-
-const OvrBadge = ({ ovr }) =>
-  ovr != null ? (
-    <span className={`ovr-badge ${ovrClass(ovr)}`}>{ovr}</span>
-  ) : (
-    <span className="ovr-empty">—</span>
-  );
-
-const PosBadge = ({ pos }) =>
-  pos ? <span className={`pos-badge pos-${pos}`}>{pos}</span> : null;
-
-const handLabel = (h) => {
-  if (h === "L" || h === "l") return "L";
-  if (h === "R" || h === "r") return "R";
-  if (h === 0   || h === "0" || h === false) return "R";
-  if (h === 1   || h === "1" || h === true)  return "L";
-  return h ? String(h).toUpperCase() : "";
-};
-
-const TOOLTIP_ATTRS = [
-  { key: "agl",     label: "AGL" },
-  { key: "spd",     label: "SPD" },
-  { key: "ofa",     label: "OFA" },
-  { key: "dfa",     label: "DFA" },
-  { key: "shp_pkc", label: "SHP" },
-  { key: "chk",     label: "CHK" },
-  { key: "sth",     label: "STH" },
-  { key: "sha",     label: "SHA" },
-  { key: "end_str", label: "END" },
-  { key: "rgh_stl", label: "RGH" },
-  { key: "pas_gvr", label: "PAS" },
-  { key: "agr_gvl", label: "AGR" },
+// p: 1 = always shown, 2 = adds on phone landscape, 3 = wide screens only
+const SKATER_COLS = [
+  ["gp", "GP", 1], ["goals", "G", 1], ["assists", "A", 1], ["points", "PTS", 1],
+  ["ppg_avg", "PTS/G", 3], ["ppg", "PPG", 3], ["shg", "SHG", 3], ["gwg", "GWG", 3],
+  ["shots", "SOG", 2], ["sh_pct", "SH%", 3],
+  ["chk", "CHK", 2], ["pim", "PIM", 2], ["toi", "TOI", 3], ["toi_avg", "TOI/G", 3],
 ];
-
+const GOALIE_COLS = [
+  ["gp", "GP", 1], ["sv_pct", "SV%", 1], ["gaa", "GA/G", 1], ["shutouts", "SO", 1],
+  ["shots_against", "SA", 2], ["saves", "SV", 2], ["goals_against", "GA", 2],
+  ["goals", "G", 3], ["assists", "A", 3], ["points", "PTS", 3], ["pim", "PIM", 3],
+  ["toi", "TOI", 3], ["toi_avg", "TOI/G", 3],
+];
+const SKIP = /(^|_)id$|^(lg|season|year|created_at|updated_at|team_code|player_name|pos|hand|toi)$/i;
+const GOAL_SELECT = "game_id, playoff_game_id, goal_num, score_type, g_team, goal_player_name, assist_primary_name, assist_secondary_name, goal_player_id, assist_primary_id, assist_secondary_id";
+const blank = (v) => v == null || v === "";
+// "St. Louis" and "St.Louis" are the same player: compare names without case, accents, spaces or punctuation
+const nameKey = (n) => String(n || "").normalize("NFD").toLowerCase().replace(/[^a-z0-9]/g, "");
 const POS_ORDER = { F: 0, D: 1, G: 2 };
 
-const ATTR_SELECT =
-  "player_master_id, player_name, year, ovr, agl, spd, ofa, dfa, shp_pkc, chk, sth, sha, end_str, rgh_stl, pas_gvr, agr_gvl, star_rating";
+// League leader markers
+const SKATER_LEAD = ["goals", "assists", "points", "ppg_avg", "ppg", "shg", "gwg", "shots", "sh_pct", "chk", "pim", "toi", "toi_avg"];
+const GOALIE_LEAD = ["sv_pct", "gaa", "shutouts", "saves"];
+const RATES = ["ppg_avg", "sh_pct", "toi_avg", "sv_pct", "gaa"];
 
-// ─── Paginated RPC fetch ──────────────────────────────────────────────────────
-async function rpcAllPages(rpcName, params) {
-  let rows = [], from = 0;
-  while (true) {
-    const { data, error } = await supabase.rpc(rpcName, params).range(from, from + 999);
-    if (error) { console.error("RPC error:", rpcName, error.message); break; }
-    if (!data?.length) break;
-    rows = rows.concat(data);
-    if (data.length < 1000) break;
-    from += 1000;
+const handLabel = (h) =>
+  [0, "0", false].includes(h) ? "R" : [1, "1", true].includes(h) ? "L" : h ? String(h).toUpperCase() : "";
+
+// TOI is stored as "MM:SS" or "MM:SS:00"
+const toSeconds = (t) => {
+  const [m, sec] = String(t || "").split(":").map(Number);
+  return (m || 0) * 60 + (sec || 0);
+};
+const clock = (n) => `${Math.floor(n / 60)}:${String(Math.round(n % 60)).padStart(2, "0")}`.replace(/:60$/, ":59");
+
+async function allPages(makeQuery) {
+  let rows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await makeQuery().range(from, from + 999);
+    if (error) throw error;
+    rows = rows.concat(data || []);
+    if (!data || data.length < 1000) return rows;
   }
-  return rows;
 }
 
-// ─── Paginated table fetch ────────────────────────────────────────────────────
-async function tableAllPages(builtQuery) {
-  let rows = [], from = 0;
-  while (true) {
-    const { data, error } = await builtQuery.range(from, from + 999);
-    if (error) { console.error("Table fetch error:", error.message); break; }
-    if (!data?.length) break;
-    rows = rows.concat(data);
-    if (data.length < 1000) break;
-    from += 1000;
-  }
-  return rows;
+// One row per player per game in, one total per team + player out
+function aggregate(rows) {
+  const out = {}, extra = new Set();
+  rows.forEach((r) => {
+    if (!r.player_name || !r.team_code) return;
+    const t = ((out[r.team_code] ||= {})[r.player_name] ||= { gp: 0, toi: 0 });
+    const played = toSeconds(r.toi) > 0 ||
+      Object.entries(r).some(([k, v]) => !SKIP.test(k) && Number(v) > 0);
+    if (played) t.gp += 1;
+    t.toi += toSeconds(r.toi);
+    Object.entries(r).forEach(([k, v]) => {
+      if (SKIP.test(k) || v === null || v === "" || Number.isNaN(Number(v))) return;
+      t[k] = (t[k] || 0) + Number(v);
+      extra.add(k);
+    });
+  });
+  return { teams: out, keys: [...extra] };
 }
 
-// ─── Parallel chunked fetch ───────────────────────────────────────────────────
-// Fires all chunks simultaneously instead of one-by-one
-async function parallelChunkFetch(keys, buildQuery, chunkSize = 400) {
-  if (!keys.length) return [];
-  const chunks = [];
-  for (let i = 0; i < keys.length; i += chunkSize) {
-    chunks.push(keys.slice(i, i + chunkSize));
+function derive(t, goalie) {
+  if (!t || !t.gp) return { gp: 0 };
+  const d = { ...t, toi_avg: t.toi / t.gp };
+  if (goalie) {
+    const sa = t.shots_against || (t.saves || 0) + (t.goals_against || 0);
+    d.sv_pct = sa ? (t.saves ?? sa - (t.goals_against || 0)) / sa : null;
+    d.gaa = (t.goals_against || 0) / t.gp;
+  } else {
+    d.ppg_avg = (t.points || 0) / t.gp;
+    d.sh_pct = t.shots ? (100 * (t.goals || 0)) / t.shots : null;
   }
-  const results = await Promise.all(chunks.map((chunk) => tableAllPages(buildQuery(chunk))));
-  return results.flat();
+  return d;
 }
 
-// ─── Tooltip ─────────────────────────────────────────────────────────────────
-function AttrTooltip({ playerName, seasonLabel, attrs, anchorEl }) {
-  const ref = useRef(null);
-  const [pos, setPos] = useState({ top: -9999, left: -9999, ready: false });
+function fmt(key, v, gp) {
+  if (!gp) return key === "gp" ? 0 : "—";
+  if (v == null) return ["sv_pct", "sh_pct"].includes(key) ? "—" : 0;
+  if (key === "toi" || key === "toi_avg") return v ? clock(v) : "—";
+  if (key === "sv_pct") return v.toFixed(3).replace(/^0/, "");
+  if (key === "gaa" || key === "ppg_avg") return v.toFixed(2);
+  if (key === "sh_pct") return v.toFixed(1);
+  return v;
+}
 
-  useEffect(() => {
-    if (!anchorEl || !ref.current) return;
-    const cell = anchorEl.getBoundingClientRect();
-    const tip  = ref.current.getBoundingClientRect();
-    const sy   = window.scrollY || 0;
-    let left   = cell.left + (window.scrollX || 0) + cell.width / 2 - tip.width / 2;
-    let top    = cell.top + sy - tip.height - 10;
-    if (left < 8) left = 8;
-    if (left + tip.width > window.innerWidth - 8) left = window.innerWidth - tip.width - 8;
-    if (top < sy + 8) top = cell.bottom + sy + 10;
-    setPos({ top, left, ready: true });
-  }, [anchorEl]);
+function findLeaders(teams, keys, goalie) {
+  const all = Object.values(teams).flatMap((t) => Object.values(t)).map((t) => derive(t, goalie)).filter((d) => d.gp);
+  const work = (d) => (goalie ? d.toi || d.gp : d.gp);
+  const min = Math.max(0, ...all.map(work)) * 0.25;
+  const best = {};
+  keys.forEach((k) => {
+    const values = all.filter((d) => !RATES.includes(k) || work(d) >= min)
+      .map((d) => d[k]).filter((v) => Number.isFinite(v));
+    if (!values.length) return;
+    const top = k === "gaa" ? Math.min(...values) : Math.max(...values);
+    if (top > 0 || k === "gaa") best[k] = { top, min: RATES.includes(k) ? min : 0, work };
+  });
+  return best;
+}
 
-  const present = TOOLTIP_ATTRS.filter((a) => attrs[a.key] != null);
-
+function StatTable({ title, players, cols, goalie, leaders }) {
+  const sortedCls = (k) => (sort.key === k ? " sorted" : "");
+  const leads = (k, d) => leaders[k] && d.gp && d[k] === leaders[k].top && leaders[k].work(d) >= leaders[k].min;
+  const [sort, setSort] = useState({ key: goalie ? "gp" : "points", dir: -1 });
+  if (!players.length) return null;
+  const rows = players
+    .map((p) => ({ ...p, s: derive(p.totals, goalie) }))
+    .sort((a, b) => {
+      if (sort.key === "name") return -sort.dir * a.name.localeCompare(b.name);
+      const x = a.s[sort.key] ?? -1, y = b.s[sort.key] ?? -1;
+      return sort.dir * (x - y) || (POS_ORDER[a.pos] ?? 9) - (POS_ORDER[b.pos] ?? 9) || a.name.localeCompare(b.name);
+    });
+  const head = (key, label, cls) => (
+    <th key={key} className={cls + sortedCls(key)} aria-sort={sort.key === key ? (sort.dir < 0 ? "descending" : "ascending") : "none"}>
+      <button onClick={() => setSort({ key, dir: sort.key === key ? -sort.dir : -1 })}>
+        {label}{sort.key === key ? (sort.dir < 0 ? " ▼" : " ▲") : ""}
+      </button>
+    </th>
+  );
   return (
-    <div className="attr-tooltip" ref={ref}
-      style={{ top: pos.top, left: pos.left, opacity: pos.ready ? 1 : 0 }}>
-      <div className="tt-header">
-        <span className="tt-name">{playerName}</span>
-        <span className="tt-season">{seasonLabel}</span>
-      </div>
-      <div className="tt-ovr-row">
-        OVR&nbsp;
-        <span className={`ovr-badge ${ovrClass(attrs.ovr)}`}>{attrs.ovr}</span>
-        {attrs.star_rating != null && (
-          <span className="tt-stars">
-            {"★".repeat(attrs.star_rating)}{"☆".repeat(Math.max(0, 5 - attrs.star_rating))}
-          </span>
-        )}
-      </div>
-      {present.length > 0 && (
-        <div className="tt-grid">
-          {present.map(({ key, label }) => (
-            <div key={key} className="tt-stat">
-              <span className="tt-label">{label}</span>
-              <span className={`tt-val ${ovrClass(attrs[key])}`}>{attrs[key]}</span>
-            </div>
+    <div className="roster-scroll">
+      <table className="ts-table">
+        <thead>
+          <tr>
+            {head("name", title, "col-name")}
+            {cols.map(([k, label, p]) => head(k, label, `p${p}`))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((p) => (
+            <tr key={p.name}>
+              <td className={"col-name" + sortedCls("name")}>
+                {p.pos && <span className={`pos-badge pos-${p.pos}`}>{p.pos}</span>}
+                <span className="player">{p.name}</span>
+                <span className="hand">{handLabel(p.hand)}</span>
+              </td>
+              {cols.map(([k, , pr]) => (
+                <td key={k} title={leads(k, p.s) ? "League leader" : undefined}
+                  className={`p${pr}${k === "points" || k === "sv_pct" ? " key-stat" : ""}${sortedCls(k)}${leads(k, p.s) ? " leader" : ""}`}>
+                  {fmt(k, p.s[k], p.s.gp)}
+                </td>
+              ))}
+            </tr>
           ))}
-        </div>
-      )}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -168,407 +184,312 @@ function TeamStatStrip({ stat }) {
   );
 }
 
-// ─── Main ─────────────────────────────────────────────────────────────────────
 export default function Teams() {
   const { selectedLeague } = useLeague();
+  const [seasons, setSeasons] = useState([]);
+  const [season, setSeason] = useState("");
+  const [data, setData] = useState(null);
+  const [type, setType] = useState("regular");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(new Set());
 
-  const [seasons, setSeasons]               = useState([]);
-  const [selectedSeason, setSelectedSeason] = useState("");
-  const [teamPlayers,  setTeamPlayers]      = useState({});
-  const [attrLookup,   setAttrLookup]       = useState({});
-  const [displayYears, setDisplayYears]     = useState([]);
-  const [yearToLabel,  setYearToLabel]      = useState({});
-  const [standingsMap, setStandingsMap]     = useState({});
-  const [loading, setLoading]               = useState(false);
-  const [expandedTeams, setExpandedTeams]   = useState(new Set());
-  const [tooltip, setTooltip]               = useState(null);
-
-  // ── Seasons ───────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!selectedLeague) { setSeasons([]); setSelectedSeason(""); return; }
+    setSeasons([]); setSeason(""); setData(null);
+    if (!selectedLeague) return;
     (async () => {
-      const { data } = await supabase
-        .from("seasons").select("lg, year").order("year", { ascending: false });
-      const filtered = (data || []).filter(s => s.lg.startsWith(selectedLeague));
-      setSeasons(filtered);
-      if (filtered.length) setSelectedSeason(filtered[0].lg);
+      const { data } = await supabase.from("seasons").select("lg, year").order("year", { ascending: false });
+      const list = (data || []).filter((x) => x.lg.startsWith(selectedLeague));
+      setSeasons(list);
+      if (list.length) setSeason(list[0].lg);
     })();
   }, [selectedLeague]);
 
-  // ── Main combined fetch — roster + attributes fired in parallel ────────────
   useEffect(() => {
-    if (!selectedSeason || !seasons.length) {
-      setTeamPlayers({}); setAttrLookup({}); setDisplayYears([]); return;
-    }
-    const selSeasonObj = seasons.find(s => s.lg === selectedSeason);
-    if (!selSeasonObj) return;
-    const selYear = selSeasonObj.year;
-
-    const y2l = {};
-    seasons.forEach(s => { y2l[s.year] = s.lg; });
-    setYearToLabel(y2l);
-
-    (async () => {
-      setLoading(true);
-
-      // ── Fire roster RPC and standings fetch in parallel ──────────────────
-      const [rosterRows, standingsData] = await Promise.all([
-        rpcAllPages("get_roster_with_attributes", { season_lg: selectedSeason }),
-        supabase
-          .from("standings")
-          .select("team, season_rank, gp, w, l, t, otl, pts, gf, ga")
-          .eq("season", selectedSeason)
-          .then(({ data }) => data || []),
-      ]);
-
-      // Resolve standings immediately — no separate useEffect needed
-      const sMap = {};
-      standingsData.forEach(s => { sMap[s.team] = s; });
-      setStandingsMap(sMap);
-
-      console.log(`[Stage 1] ${rosterRows.length} roster rows for ${selectedSeason} (year ${selYear})`);
-
-      if (!rosterRows.length) {
-        setTeamPlayers({}); setAttrLookup({}); setDisplayYears([]); setLoading(false); return;
-      }
-
-      // ── Build teamPlayers map ─────────────────────────────────────────────
-      const tp = {};
-      rosterRows.forEach(r => {
-        if (!r.team_code || !r.player_name) return;
-        if (!tp[r.team_code]) tp[r.team_code] = {};
-        if (!tp[r.team_code][r.player_name]) {
-          tp[r.team_code][r.player_name] = {
-            name: r.player_name, pos: r.pos, hand: r.hand,
-            id: r.player_master_id ?? null,
-          };
-        }
-      });
-
-      // ── Build initial attrLookup from RPC rows ────────────────────────────
-      // LOGIC CHANGE: every player in tp gets an entry so they show in the
-      // roster even with no attributes for the selected year.
-      const al = {};
-      // Pre-seed every rostered player so they always appear
-      Object.values(tp).forEach(teamMap => {
-        Object.keys(teamMap).forEach(name => {
-          if (!al[name]) al[name] = {};
+    if (!season) return;
+    let stale = false;
+    setLoading(true); setError("");
+    // Regular season rows are found by lg. Playoff rows are found by playoff game id,
+    // because their lg value can't be relied on.
+    const playoffGames = allPages(() => supabase.from("playoff_games")
+      .select("id, team_code_a, team_code_b, team_a_score, team_b_score").eq("lg", season).order("id"));
+    const playoffIds = playoffGames.then((rows) => rows.map((g) => g.id));
+    const playoffGoals = playoffIds.then((ids) => ids.length ? allPages(() => supabase.from("game_raw_scoring")
+      .select(GOAL_SELECT).in("playoff_game_id", ids).order("id")) : []);
+    const regularGoals = allPages(() => supabase.from("game_raw_scoring")
+      .select(GOAL_SELECT).eq("season", season).is("playoff_game_id", null).order("id"));
+    const stats = async (table) => {
+      const query = () => supabase.from(table).select("*")
+        .order("game_id").order("playoff_game_id").order("player_name");
+      const regular = await allPages(() => query().eq("lg", season).is("playoff_game_id", null));
+      const ids = await playoffIds;
+      const playoffs = ids.length ? await allPages(() => query().in("playoff_game_id", ids)) : [];
+      return regular.concat(playoffs);
+    };
+    Promise.all([
+      allPages(() => supabase.rpc("get_roster_with_attributes", { season_lg: season })),
+      stats("game_stats_skaters"),
+      stats("game_stats_goalies"),
+      allPages(() => supabase.from("games").select("id, home, away, score_home, score_away, ot, mode").eq("lg", season).order("id")),
+      playoffGames,
+      playoffGoals,
+      regularGoals,
+    ])
+      .then(([roster, skaters, goalies, games, po, goals, regGoals]) => {
+        // Drop rows filed under a game their team didn't play in
+        const byId = new Map(games.map((g) => [String(g.id), g]));
+        const valid = (r) => {
+          if (r.playoff_game_id != null) return true;
+          const g = byId.get(String(r.game_id));
+          return !!g && (r.team_code === g.home || r.team_code === g.away);
+        };
+        // Identify players by player_master_id, falling back to the name when a row has no id
+        const rowId = (r) => r.player_master_id ?? (Number(r.player_id) || null);
+        const scorers = ["goal_player", "assist_primary", "assist_secondary"];
+        const refs = [
+          ...[...roster, ...skaters, ...goalies].map((r) => [r.player_name, rowId(r)]),
+          ...[...goals, ...regGoals].flatMap((r) => scorers.map((f) => [r[`${f}_name`], r[`${f}_id`]])),
+        ];
+        const idsByName = new Map();
+        refs.forEach(([name, id]) => {
+          if (name && id) idsByName.set(nameKey(name), (idsByName.get(nameKey(name)) || new Set()).add(Number(id)));
         });
-      });
-      // Fill in whatever the RPC returned
-      rosterRows.forEach(r => {
-        if (!r.player_name) return;
-        if (!al[r.player_name]) al[r.player_name] = {};
-        al[r.player_name][r.year] = r;
-      });
-
-      // ── Fetch future-season attributes in parallel chunks ─────────────────
-      const ids   = [...new Set(rosterRows.map(r => r.player_master_id).filter(Boolean))];
-      const names = [...new Set(rosterRows.map(r => r.player_name).filter(Boolean))];
-
-      let futureRows = [];
-
-      if (ids.length > 0) {
-        console.log(`[Stage 2] id-join, ${ids.length} players`);
-        futureRows = await parallelChunkFetch(
-          ids,
-          (chunk) =>
-            supabase
-              .from("player_attributes_by_season")
-              .select(ATTR_SELECT)
-              .in("player_master_id", chunk)
-              .gt("year", selYear)
-              .order("year", { ascending: true }),
-          400,
-        );
-        const idToName = {};
-        rosterRows.forEach(r => { if (r.player_master_id) idToName[r.player_master_id] = r.player_name; });
-        futureRows.forEach(r => {
-          const name = idToName[r.player_master_id];
-          if (!name) return;
-          if (!al[name]) al[name] = {};
-          al[name][r.year] = r;
+        // a name only stands in for an id when it points to exactly one player
+        const resolve = (name, id) => {
+          const ids = idsByName.get(nameKey(name));
+          return Number(id) || (ids?.size === 1 ? [...ids][0] : null);
+        };
+        // one display name per player, preferring the roster's spelling
+        const display = new Map(), taken = new Map(), idOf = new Map();
+        const label = (name, rawId) => {
+          if (!name) return name;
+          const id = resolve(name, rawId), key = id ?? nameKey(name);
+          if (!display.has(key)) {
+            // keep two different players with the same name apart
+            const text = taken.has(nameKey(name)) && id ? `${name} (#${id})` : name;
+            taken.set(nameKey(name), key);
+            display.set(key, text);
+            if (id) idOf.set(text, id);
+          }
+          return display.get(key);
+        };
+        const unify = (rows) => rows.map((r) => ({ ...r, player_name: label(r.player_name, rowId(r)) }));
+        const unifyGoals = (rows) => rows.map((r) => {
+          const out = { ...r };
+          scorers.forEach((f) => { out[`${f}_name`] = label(r[`${f}_name`], r[`${f}_id`]); });
+          return out;
         });
-      } else {
-        console.log(`[Stage 2] name-join fallback, ${names.length} players`);
-        futureRows = await parallelChunkFetch(
-          names,
-          (chunk) =>
-            supabase
-              .from("player_attributes_by_season")
-              .select(ATTR_SELECT)
-              .in("player_name", chunk)
-              .gt("year", selYear)
-              .order("year", { ascending: true }),
-          200,
-        );
-        futureRows.forEach(r => {
-          if (!r.player_name) return;
-          if (!al[r.player_name]) al[r.player_name] = {};
-          al[r.player_name][r.year] = r;
-        });
-      }
+        roster = unify(roster);
+        const keptSkaters = unify(skaters.filter(valid));
+        const keptGoalies = unify(goalies.filter(valid));
+        goals = unifyGoals(goals);
+        regGoals = unifyGoals(regGoals);
+        // Players with no position from the roster get it from the player table, by name
+        const known = new Set(roster.filter((r) => !blank(r.pos) && !blank(r.hand)).map((r) => r.player_name));
+        const missing = [...new Set([...roster, ...keptSkaters, ...keptGoalies].map((r) => r.player_name))]
+          .filter((n) => n && !known.has(n));
+        const year = seasons.find((x) => x.lg === season)?.year;
+        const lookup = (column, values) => {
+          const chunks = [];
+          for (let i = 0; i < values.length; i += 100) chunks.push(values.slice(i, i + 100));
+          return chunks.map((chunk) => allPages(() => supabase.from("player_attributes_by_season")
+            .select("player_master_id, player_name, pos, hand, year").in(column, chunk)
+            .order("player_name").order("year")));
+        };
+        const nameById = new Map(missing.filter((n) => idOf.has(n)).map((n) => [idOf.get(n), n]));
+        return Promise.all([
+          ...lookup("player_master_id", [...nameById.keys()]),
+          ...lookup("player_name", missing.filter((n) => !idOf.has(n))),
+        ])
+          .then((found) => {
+            // use the entry closest to this season
+            const info = {};
+            const gap = (r) => Math.abs(r.year - year);
+            found.flat().sort((a, b) => gap(a) - gap(b)).forEach((r) => {
+              const entry = (info[nameById.get(Number(r.player_master_id)) ?? r.player_name] ||= {});
+              if (blank(entry.pos) && !blank(r.pos)) entry.pos = r.pos;
+              if (blank(entry.hand) && !blank(r.hand)) entry.hand = r.hand;
+            });
+            if (!stale) setData({ roster, skaters: keptSkaters, goalies: keptGoalies, games, po, goals, regGoals, info });
+          });
+      })
+      .catch((e) => { if (!stale) { setData(null); setError(e.message); } })
+      .finally(() => { if (!stale) setLoading(false); });
+    return () => { stale = true; };
+  }, [season]);
 
-      console.log(`[Stage 2] ${futureRows.length} future-season rows`);
-
-      // ── Derive display years — always include selYear even if no attr rows ─
-      // LOGIC CHANGE: selYear is injected so roster-only players get a column
-      const allYears = [...new Set([
-        selYear,
-        ...Object.values(al).flatMap(byYear => Object.keys(byYear).map(Number)),
-      ])].sort((a, b) => a - b);
-
-      console.log(`[Derived] ${Object.keys(tp).length} teams, years: ${allYears.join(", ")}`);
-
-      setTeamPlayers(tp);
-      setAttrLookup(al);
-      setDisplayYears(allYears);
-      setLoading(false);
-    })();
-  // standingsMap intentionally removed from deps — handled inside this effect
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSeason, seasons]);
-
-  // ── Derived / memoized ────────────────────────────────────────────────────
-  const selSeasonObj = seasons.find(s => s.lg === selectedSeason);
-  const selYear      = selSeasonObj?.year ?? null;
-
-  const colLabel = useCallback(
-    (y) => yearToLabel[y] ?? String(y),
-    [yearToLabel],
-  );
-
-  const sortedTeams = useMemo(
-    () => Object.keys(teamPlayers).sort(),
-    [teamPlayers],
-  );
-
-  // Pre-sort players per team once rather than on every render
-  const sortedPlayersByTeam = useMemo(() => {
-    const out = {};
-    sortedTeams.forEach(code => {
-      out[code] = Object.values(teamPlayers[code]).sort((a, b) => {
-        const pa = POS_ORDER[a.pos] ?? 9;
-        const pb = POS_ORDER[b.pos] ?? 9;
-        return pa !== pb ? pa - pb : a.name.localeCompare(b.name);
-      });
+  // Show any numeric column in the table that isn't listed above
+  const withExtras = (cols, keys) => [
+    ...cols,
+    ...keys.filter((k) => !cols.some(([c]) => c === k)).map((k) => [k, k.replace(/_/g, " ").toUpperCase(), 3]),
+  ];
+  const inType = (r) => (type === "playoffs") === (r.playoff_game_id != null);
+  const sk = aggregate((data?.skaters || []).filter(inType));
+  const gl = aggregate((data?.goalies || []).filter(inType));
+  // No playoff box scores: total goals and assists from the goal log instead
+  const fromGoalLog = type === "playoffs" && !Object.keys(sk.teams).length && !!data?.goals?.length;
+  if (fromGoalLog) {
+    const teamGames = {};
+    data.po.filter((g) => g.team_a_score != null).forEach((g) =>
+      [g.team_code_a, g.team_code_b].forEach((c) => { teamGames[c] = (teamGames[c] || 0) + 1; }));
+    const add = (team, name, stat) => {
+      if (!team || !name) return;
+      const t = ((sk.teams[team] ||= {})[name] ||=
+        { gp: teamGames[team] || 0, goals: 0, assists: 0, points: 0 });
+      t[stat] += 1;
+      t.points += 1;
+    };
+    data.goals.forEach((g) => {
+      add(g.g_team, g.goal_player_name, "goals");
+      add(g.g_team, g.assist_primary_name, "assists");
+      add(g.g_team, g.assist_secondary_name, "assists");
     });
-    return out;
-  }, [teamPlayers, sortedTeams]);
+  }
+  // PP goals, SH goals and game winners come from the goal log
+  const goalLog = (type === "playoffs" ? data?.goals : data?.regGoals) || [];
+  const results = new Map(type === "playoffs"
+    ? (data?.po || []).map((g) => [String(g.id), [g.team_code_a, g.team_code_b, g.team_a_score, g.team_b_score]])
+    : (data?.games || []).map((g) => [String(g.id), [g.home, g.away, g.score_home, g.score_away]]));
+  if (goalLog.length) {
+    Object.values(sk.teams).forEach((team) => Object.values(team).forEach((t) => { t.ppg = 0; t.shg = 0; t.gwg = 0; }));
+    const winnerCount = {};
+    [...goalLog].sort((a, b) => a.goal_num - b.goal_num).forEach((g) => {
+      const id = String(type === "playoffs" ? g.playoff_game_id : g.game_id);
+      const t = sk.teams[g.g_team]?.[g.goal_player_name];
+      const scoreType = (g.score_type || "").toUpperCase();
+      if (t && scoreType === "PP") t.ppg += 1;
+      if (t && scoreType === "SH") t.shg += 1;
+      const [a, b, sa, sb] = results.get(id) || [];
+      if (sa == null || sb == null || sa === sb || g.g_team !== (sa > sb ? a : b)) return;
+      // the winner is the goal that puts the team one past the loser's final score
+      winnerCount[id] = (winnerCount[id] || 0) + 1;
+      if (t && winnerCount[id] === Math.min(sa, sb) + 1) t.gwg += 1;
+    });
+  }
+  const skaterCols = fromGoalLog
+    ? SKATER_COLS.filter(([k]) => ["gp", "goals", "assists", "points", "ppg_avg", "ppg", "shg", "gwg"].includes(k))
+    : withExtras(SKATER_COLS, sk.keys);
+  const skLeaders = findLeaders(sk.teams, fromGoalLog ? SKATER_LEAD.filter((k) => k !== "ppg_avg") : SKATER_LEAD, false);
+  const glLeaders = findLeaders(gl.teams, GOALIE_LEAD, true);
+  // Records come from game results: 2 points a win, 1 for a tie or OT loss
+  const standings = {};
+  (data?.games || []).forEach((g) => {
+    if (g.score_home == null || g.score_away == null || !/^(season|reg|regular)/i.test(g.mode || "")) return;
+    [[g.home, g.score_home, g.score_away], [g.away, g.score_away, g.score_home]].forEach(([code, mine, theirs]) => {
+      const t = (standings[code] ||= { gp: 0, w: 0, l: 0, t: 0, otl: 0, pts: 0, gf: 0, ga: 0 });
+      const gf = Number(mine), ga = Number(theirs);
+      t.gp += 1; t.gf += gf; t.ga += ga;
+      if (gf > ga) { t.w += 1; t.pts += 2; }
+      else if (gf === ga) { t.t += 1; t.pts += 1; }
+      else if (Number(g.ot)) { t.otl += 1; t.pts += 1; }
+      else t.l += 1;
+    });
+  });
+  // rank by points, then wins, then goal difference
+  Object.values(standings)
+    .sort((a, b) => b.pts - a.pts || b.w - a.w || (b.gf - b.ga) - (a.gf - a.ga))
+    .forEach((t, i) => { t.season_rank = i + 1; });
 
-  const toggleTeam  = useCallback(code => setExpandedTeams(prev => {
+  const rosters = {};
+  (data?.roster || []).forEach((r) => {
+    if (r.team_code && r.player_name)
+      (rosters[r.team_code] ||= {})[r.player_name] = { name: r.player_name, pos: r.pos, hand: r.hand };
+  });
+  const codes = [...new Set([...Object.keys(rosters), ...Object.keys(sk.teams), ...Object.keys(gl.teams)])].sort();
+
+  // Rostered players, plus anyone who recorded stats for the team
+  const playersFor = (code, stats, goalie) => {
+    const roster = rosters[code] || {};
+    const names = new Set([
+      ...Object.keys(roster).filter((n) => (roster[n].pos === "G") === goalie),
+      ...Object.keys(stats.teams[code] || {}),
+    ]);
+    return [...names].map((name) => {
+      const player = { name, ...roster[name], totals: stats.teams[code]?.[name] };
+      const found = data?.info?.[name];
+      if (found && blank(player.pos)) player.pos = found.pos;
+      if (found && blank(player.hand)) player.hand = found.hand;
+      return player;
+    });
+  };
+  const toggle = (code) => setOpen((prev) => {
     const n = new Set(prev); n.has(code) ? n.delete(code) : n.add(code); return n;
-  }), []);
-  const expandAll   = useCallback(() => setExpandedTeams(new Set(sortedTeams)), [sortedTeams]);
-  const collapseAll = useCallback(() => setExpandedTeams(new Set()), []);
-
-  const showTooltip = useCallback((e, playerName, year, attrs) => {
-    if (!attrs) return;
-    e.stopPropagation();
-    setTooltip({ playerName, seasonLabel: colLabel(year), attrs, anchorEl: e.currentTarget });
-  }, [colLabel]);
-  const hideTooltip = useCallback(() => setTooltip(null), []);
-
-  useEffect(() => {
-    const h = () => setTooltip(null);
-    window.addEventListener("scroll", h, { passive: true });
-    return () => window.removeEventListener("scroll", h);
-  }, []);
-
-  const W = { pos: 54, hand: 30, name: 185, season: 62 };
-  const thS = (w, extra = {}) => ({ width: w, minWidth: w, maxWidth: w, textAlign: "center", ...extra });
-  const tdS = (w, extra = {}) => ({ width: w, minWidth: w, maxWidth: w, textAlign: "center", overflow: "hidden", ...extra });
+  });
 
   return (
-    <div className="teams-page" onClick={() => setTooltip(null)}>
+    <div className="teams-page">
+      <div className="scoreboard-header-container">
+        <div className="scoreboard-header"><div className="led-text">TEAM ROSTERS</div></div>
+      </div>
 
-      {/* HEADER */}
-      <div className="scoreboard-header-container" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-  <div className="scoreboard-header">
-    <div className="led-text">TEAM ROSTERS</div>
-  </div>
-
-  {/* Temporary flashing note */}
-  <div
-    style={{
-      fontSize: '1.2rem',          // slightly bigger text
-      color: 'red',                // your preferred color
-      marginTop: '4px',
-      animation: 'flash 1s infinite' // flashing effect
-    }}
-  >
-    The attributes are not fucking correct yet, just ignore them....
-  </div>
-
-  {/* Inline keyframes for flashing */}
-  <style>
-    {`
-      @keyframes flash {
-        0%, 50%, 100% { opacity: 1; }
-        25%, 75% { opacity: 0; }
-      }
-    `}
-  </style>
-</div>
-
-
-      {/* CONTROLS */}
       <div className="control-panel">
         <div className="control-group">
           <label>SEASON</label>
-          <select
-            className="arcade-select"
-            value={selectedSeason}
-            onChange={e => setSelectedSeason(e.target.value)}
-            disabled={!selectedLeague || !seasons.length}
-          >
+          <select className="arcade-select" value={season} disabled={!seasons.length}
+            onChange={(e) => setSeason(e.target.value)}>
             <option value="">SELECT SEASON</option>
-            {seasons.map(s => (
-              <option key={s.lg} value={s.lg}>{s.lg} ({s.year})</option>
-            ))}
+            {seasons.map((x) => <option key={x.lg} value={x.lg}>{x.lg} ({x.year})</option>)}
           </select>
         </div>
-        {sortedTeams.length > 0 && (
-          <div className="control-group">
-            <label>&nbsp;</label>
-            <div className="expand-btns">
-              <button className="expand-btn" onClick={expandAll}>▼ EXPAND ALL</button>
-              <button className="expand-btn" onClick={collapseAll}>▲ COLLAPSE ALL</button>
-            </div>
-          </div>
-        )}
+        <div className="expand-btns">
+          {[["regular", "REGULAR"], ["playoffs", "PLAYOFFS"]].map(([k, label]) => (
+            <button key={k} className={`expand-btn ${type === k ? "active" : ""}`}
+              aria-pressed={type === k} onClick={() => setType(k)}>{label}</button>
+          ))}
+        </div>
+        <div className="expand-btns">
+          <button className="expand-btn" onClick={() => setOpen(new Set(codes))}>▼ EXPAND ALL</button>
+          <button className="expand-btn" onClick={() => setOpen(new Set())}>▲ COLLAPSE ALL</button>
+        </div>
       </div>
 
-      {/* BODY */}
-      {loading ? (
-        <div className="loading-screen">
-          <div className="loading-spinner" />
-          <div className="loading-text">LOADING ROSTERS...</div>
-        </div>
-      ) : !selectedSeason ? (
-        <div className="no-data"><div className="no-data-text">SELECT A SEASON</div></div>
-      ) : sortedTeams.length === 0 ? (
-        <div className="no-data"><div className="no-data-text">NO ROSTER DATA FOUND</div></div>
-      ) : (
-        <div className="teams-list">
-          {sortedTeams.map(teamCode => {
-            const isOpen   = expandedTeams.has(teamCode);
-            const teamStat = standingsMap[teamCode];
-            const sortedPlayers = sortedPlayersByTeam[teamCode] ?? [];
-
-            return (
-              <div key={teamCode} className="team-block">
-                <div
-                  className={`team-header-row ${isOpen ? "team-header-row--open" : ""}`}
-                  onClick={e => { e.stopPropagation(); toggleTeam(teamCode); }}
-                >
-                  <div className="thdr-banner">
-                    <img src={`/assets/banners/${teamCode}.png`} alt=""
-                      className="thdr-banner-img"
-                      onError={e => { e.currentTarget.style.display = "none"; }} />
-                  </div>
-                  <div className="thdr-left">
-                    <div className="logo-container">
-                      <img src={`/assets/teamLogos/${teamCode}.png`} alt={teamCode}
-                        className="team-logo"
-                        onError={e => {
-                          e.currentTarget.style.display = "none";
-                          e.currentTarget.nextElementSibling.style.display = "flex";
-                        }} />
-                      <div className="logo-fallback" style={{ display: "none" }}>{teamCode}</div>
-                    </div>
-                    <div className="thdr-identity">
-                      <span className="thdr-code">{teamCode}</span>
-                    </div>
-                    <TeamStatStrip stat={teamStat} />
-                  </div>
-                  <div className="thdr-right">
-                    <span className="thdr-chevron">{isOpen ? "▼" : "▶"}</span>
-                  </div>
-                </div>
-
-                {isOpen && (
-                  <div className="roster-panel" onClick={e => e.stopPropagation()}>
-                    <div className="roster-scroll">
-                      <table className="roster-table">
-                        <thead>
-                          <tr>
-                            <th style={thS(W.pos)}>POS</th>
-                            <th style={thS(W.hand)}>H</th>
-                            <th style={thS(W.name, { textAlign: "left", paddingLeft: 12 })}>PLAYER</th>
-                            {displayYears.map(y => (
-                              <th key={y} style={{
-                                ...thS(W.season),
-                                ...(y === selYear ? {
-                                  background: "linear-gradient(180deg,#FFD700 0%,#FFA500 100%)",
-                                  color: "#000",
-                                  boxShadow: "inset 0 0 8px rgba(255,255,255,.2)",
-                                } : y < selYear ? { opacity: 0.4 } : {}),
-                              }}>
-                                {colLabel(y)}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {sortedPlayers.map((player, pi) => {
-                            const byYear = attrLookup[player.name] || {};
-                            return (
-                              <tr key={player.name}
-                                className={pi % 2 === 0 ? "row-even" : "row-odd"}>
-                                <td style={tdS(W.pos)}>
-                                  <PosBadge pos={player.pos} />
-                                </td>
-                                <td style={tdS(W.hand)} className="cell-hand">
-                                  {handLabel(player.hand)}
-                                </td>
-                                <td style={tdS(W.name, { textAlign: "left", paddingLeft: 12 })}
-                                  className="cell-name">
-                                  {player.name}
-                                </td>
-                                {displayYears.map(y => {
-                                  const row = byYear[y];
-                                  const ovr = row?.ovr ?? null;
-                                  const isCur = y === selYear;
-                                  const tierCls = ovrClass(ovr);
-                                  return (
-                                    <td key={y}
-                                      style={tdS(W.season)}
-                                      className={[
-                                        "cell-ovr",
-                                        tierCls,
-                                        isCur       ? "cell-ovr-cur"  : "",
-                                        y < selYear ? "cell-ovr-past" : "",
-                                        row         ? "cell-hoverable" : "",
-                                      ].filter(Boolean).join(" ")}
-                                      onMouseEnter={row ? e => showTooltip(e, player.name, y, row) : undefined}
-                                      onMouseLeave={row ? hideTooltip : undefined}
-                                    >
-                                      <OvrBadge ovr={ovr} />
-                                    </td>
-                                  );
-                                })}
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+      {!loading && fromGoalLog && (
+        <p className="source-note">
+          Player box scores are missing for these playoffs. Goals and assists come from the scoring log,
+          GP is the team's playoff games, and goalie stats aren't available.
+        </p>
       )}
 
-      {tooltip && (
-        <AttrTooltip
-          playerName={tooltip.playerName}
-          seasonLabel={tooltip.seasonLabel}
-          attrs={tooltip.attrs}
-          anchorEl={tooltip.anchorEl}
-        />
+      <p className="source-note"><span className="leader-key">★</span> League leader for this season</p>
+
+      {loading ? (
+        <div className="notice">LOADING ROSTERS & STATS...</div>
+      ) : error ? (
+        <div className="notice">COULD NOT LOAD STATS: {error}</div>
+      ) : !codes.length ? (
+        <div className="notice">{season ? "NO ROSTER DATA FOUND" : "SELECT A SEASON"}</div>
+      ) : (
+        <div className="teams-list">
+          {codes.map((code) => (
+            <div key={code} className="team-block">
+              <div className={`team-header-row ${open.has(code) ? "team-header-row--open" : ""}`}
+                onClick={() => toggle(code)}>
+                <div className="thdr-banner">
+                  <img src={`/assets/banners/${code}.png`} alt="" className="thdr-banner-img"
+                    onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                </div>
+                <div className="thdr-left">
+                  <div className="logo-container">
+                    <img src={`/assets/teamLogos/${code}.png`} alt="" className="team-logo"
+                      onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                  </div>
+                  <div className="thdr-identity"><span className="thdr-code">{code}</span></div>
+                  {/* standings are regular season only */}
+                  {type === "regular" && <TeamStatStrip stat={standings[code]} />}
+                </div>
+                <div className="thdr-right"><span className="thdr-chevron">{open.has(code) ? "▼" : "▶"}</span></div>
+              </div>
+              {open.has(code) && (
+                <div className="roster-panel">
+                  <StatTable title="SKATERS" players={playersFor(code, sk, false)}
+                    cols={skaterCols} leaders={skLeaders} />
+                  {!fromGoalLog && <StatTable title="GOALIES" players={playersFor(code, gl, true)}
+                    cols={withExtras(GOALIE_COLS, gl.keys.filter((k) => k !== "shots"))} goalie leaders={glLeaders} />}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
       )}
 
       <style>{`
@@ -609,6 +530,7 @@ export default function Teams() {
 
         /* CONTROLS */
         .control-panel {
+          flex-direction:row;
           display:flex; gap:1.5rem; justify-content:center; align-items:flex-end;
           flex-wrap:wrap; margin-bottom:1.5rem;
         }
@@ -766,155 +688,75 @@ export default function Teams() {
         .sv-win  { color:#00FF64 !important; }
         .sv-loss { color:#FF6B6B !important; }
 
-        /* ROSTER PANEL */
-        .roster-panel {
-          background:linear-gradient(180deg,#0a0a15 0%,#1a1a2e 100%);
-          border-top:2px solid rgba(255,140,0,.2); animation:panelIn .15s ease;
-        }
-        @keyframes panelIn {
-          from{opacity:0;transform:translateY(-4px)} to{opacity:1;transform:translateY(0)}
-        }
-        .roster-scroll { overflow-x:auto; }
+        .source-note { font-family:'VT323',monospace; font-size:1.2rem; color:#87CEEB; text-align:center; margin:0 0 1rem; }
+        .expand-btn.active { border-color:#FFD700; color:#000; background:#FFD700; }
+        .notice { font-family:'Press Start 2P',monospace; color:#FF8C00; text-align:center; padding:6rem 1rem; line-height:2; }
 
-        .roster-table { border-collapse:collapse; table-layout:fixed; }
-        .roster-table thead tr { background:linear-gradient(180deg,#FF8C00 0%,#FF6347 100%); }
-        .roster-table th {
-          padding:.6rem .4rem; font-family:'Press Start 2P',monospace;
-          font-size:.46rem; color:#FFF; border-right:1px solid rgba(255,255,255,.2);
-          white-space:nowrap; letter-spacing:.5px; overflow:hidden; vertical-align:middle;
+        /* STAT TABLES */
+        .roster-panel { border-top:2px solid rgba(255,140,0,.2); }
+        .roster-scroll { overflow-x:auto; -webkit-overflow-scrolling:touch; }
+        .ts-table { width:100%; border-collapse:separate; border-spacing:0; font-variant-numeric:tabular-nums; }
+        .ts-table th { background:#d9651c; padding:0; white-space:nowrap; }
+        .ts-table th button {
+          display:block; width:100%; padding:.7rem; background:none; border:0; cursor:pointer; color:#fff;
+          font-family:'Press Start 2P',monospace; font-size:.65rem; text-align:inherit;
         }
-        .roster-table th:last-child { border-right:none; }
+        .ts-table th, .ts-table td { text-align:right; min-width:58px; }
+        .ts-table td {
+          padding:.3rem .7rem; font-family:'VT323',monospace; font-size:1.35rem; color:#E0E0E0;
+          white-space:nowrap; border-bottom:1px solid rgba(255,140,0,.14);
+        }
+        .ts-table .col-name {
+          position:sticky; left:0; z-index:1; text-align:left; width:230px; min-width:190px;
+          border-right:2px solid rgba(255,140,0,.35);
+        }
+        .ts-table td.col-name { background:#0d1326; }
+        .ts-table tbody tr:nth-child(even) td { background:#111a30; }
+        .ts-table tbody tr:hover td { background:#2a2030; }
+        .ts-table td.key-stat { color:#FFD700; }
+        .ts-table th.sorted { background:#FFD700; }
+        .ts-table th.sorted button { color:#000; }
+        .ts-table tbody tr td.sorted { background-image:linear-gradient(rgba(255,215,0,.13),rgba(255,215,0,.13)); }
+        .ts-table td.leader { color:#FFD700; }
+        .ts-table td.leader::before { content:"★"; font-size:.8em; margin-right:.15em; }
+        .leader-key { color:#FFD700; }
+        .player { margin:0 .4rem; }
+        .hand { color:rgba(255,255,255,.4); font-size:1rem; }
+        .pos-badge { font-family:'Press Start 2P',monospace; font-size:.42rem; border:1px solid; border-radius:4px; padding:.16rem .3rem; }
+        .pos-F { color:#00C864; } .pos-D { color:#87CEEB; } .pos-G { color:#FFA500; }
 
-        .roster-table tbody tr { transition:background .12s ease; }
-        .row-even { background:rgba(0,30,60,.4); }
-        .row-odd  { background:rgba(0,20,40,.6); }
-        .roster-table tbody tr:hover { background:rgba(255,140,0,.08) !important; }
-
-        .roster-table td {
-          padding:.32rem .4rem; font-size:1.15rem; color:#E0E0E0;
-          border-bottom:1px solid rgba(255,140,0,.12);
-          border-right:1px solid rgba(255,140,0,.06);
-          vertical-align:middle; overflow:hidden;
+        /* larger screens only: dropdown and buttons share one size */
+        @media (min-width:601px) and (min-height:501px) {
+          .control-panel .arcade-select, .control-panel .expand-btn {
+            box-sizing:border-box; width:200px; min-width:0; height:48px; margin:0;
+          }
+          .control-panel .arcade-select { padding-top:0; padding-bottom:0; }
         }
-        .roster-table td:last-child { border-right:none; }
-
-        .cell-hand {
-          font-family:'Press Start 2P',monospace; font-size:.46rem; color:rgba(255,255,255,.5);
-        }
-        .cell-name { font-size:1.2rem; color:#E0E0E0; white-space:nowrap; text-overflow:ellipsis; }
-
-        .cell-ovr { }
-        .cell-ovr-cur  { background:rgba(255,215,0,.07) !important; }
-        .cell-ovr-past { opacity:.4; }
-        .cell-hoverable { cursor:pointer; }
-
-        .cell-hoverable.ovr-elite:hover {
-          background:rgba(0,255,100,.22) !important; opacity:1 !important;
-          box-shadow:0 0 10px rgba(0,255,100,.5);
-        }
-        .cell-hoverable.ovr-good:hover {
-          background:rgba(255,215,0,.22) !important; opacity:1 !important;
-          box-shadow:0 0 10px rgba(255,215,0,.5);
-        }
-        .cell-hoverable.ovr-avg:hover {
-          background:rgba(255,215,0,.12) !important; opacity:1 !important;
-          box-shadow:0 0 8px rgba(255,215,0,.3);
-        }
-        .cell-hoverable.ovr-low:hover {
-          background:rgba(255,255,255,.08) !important; opacity:1 !important;
-        }
-
-        /* ── OVR BADGE TIERS ── */
-        .ovr-badge {
-          display:inline-block; font-family:'Press Start 2P',monospace;
-          font-size:.5rem; padding:.16rem .38rem; border-radius:4px; letter-spacing:1px;
-        }
-        .ovr-elite {
-          background:rgba(0,255,100,.15);
-          border:1px solid rgba(0,255,100,.55);
-          color:#00FF64;
-          text-shadow:0 0 6px rgba(0,255,100,.5);
-        }
-        .ovr-good {
-          background:rgba(255,215,0,.15);
-          border:1px solid rgba(255,215,0,.55);
-          color:#FFD700;
-        }
-        .ovr-avg {
-          background:rgba(255,215,0,.08);
-          border:1px solid rgba(255,215,0,.30);
-          color:#E6C200;
-        }
-        .ovr-low {
-          background:rgba(255,255,255,.05);
-          border:1px solid rgba(255,255,255,.12);
-          color:rgba(255,255,255,.4);
-        }
-        .ovr-empty { font-family:'VT323',monospace; font-size:1rem; color:rgba(255,255,255,.1); }
-
-        .pos-badge {
-          font-family:'Press Start 2P',monospace; font-size:.42rem;
-          border-radius:4px; padding:.16rem .38rem; letter-spacing:1px; display:inline-block;
-        }
-        .pos-F { background:rgba(0,200,100,.12);   border:1px solid rgba(0,200,100,.4);   color:#00C864; }
-        .pos-D { background:rgba(135,206,235,.12); border:1px solid rgba(135,206,235,.4); color:#87CEEB; }
-        .pos-G { background:rgba(255,165,0,.12);   border:1px solid rgba(255,165,0,.4);   color:#FFA500; }
-
-        /* TOOLTIP */
-        .attr-tooltip {
-          position:absolute; z-index:9999;
-          background:linear-gradient(180deg,#0d0d20 0%,#1a1a35 100%);
-          border:2px solid #FF8C00; border-radius:10px; padding:.75rem 1rem;
-          min-width:230px; pointer-events:none;
-          box-shadow:0 0 20px rgba(255,140,0,.5),0 0 40px rgba(255,140,0,.2),inset 0 0 20px rgba(255,140,0,.05);
-          transition:opacity .1s ease;
-        }
-        .tt-header {
-          display:flex; justify-content:space-between; align-items:baseline;
-          margin-bottom:.45rem; border-bottom:1px solid rgba(255,140,0,.3);
-          padding-bottom:.4rem; gap:.75rem;
-        }
-        .tt-name {
-          font-family:'Press Start 2P',monospace; font-size:.5rem; color:#FFD700;
-          letter-spacing:1px; text-shadow:0 0 8px rgba(255,215,0,.5);
-          white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
-        }
-        .tt-season { font-family:'VT323',monospace; font-size:1.1rem; color:rgba(135,206,235,.7); white-space:nowrap; flex-shrink:0; }
-        .tt-ovr-row {
-          font-family:'Press Start 2P',monospace; font-size:.44rem;
-          color:rgba(255,255,255,.45); letter-spacing:2px; margin-bottom:.5rem;
-          display:flex; align-items:center; gap:.5rem;
-        }
-        .tt-stars { font-size:.75rem; color:#FFD700; letter-spacing:1px; }
-        .tt-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:.3rem .4rem; }
-        .tt-stat {
-          display:flex; flex-direction:column; align-items:center; gap:.1rem;
-          background:rgba(0,0,0,.3); border:1px solid rgba(255,140,0,.15);
-          border-radius:4px; padding:.22rem .28rem;
-        }
-        .tt-label { font-family:'Press Start 2P',monospace; font-size:.33rem; color:rgba(135,206,235,.5); letter-spacing:1px; }
-        .tt-val { font-family:'VT323',monospace; font-size:1.05rem; line-height:1; color:#E0E0E0; }
-        .tt-val.ovr-elite { color:#00FF64; }
-        .tt-val.ovr-good  { color:#FFD700; }
-        .tt-val.ovr-avg   { color:#E6C200; }
-        .tt-val.ovr-low   { color:rgba(255,255,255,.4); }
 
         /* RESPONSIVE */
         @media (max-width:900px) {
           .teams-page { padding:.75rem; }
           .led-text { font-size:1.2rem; letter-spacing:3px; }
-          .scoreboard-header { padding:1rem 1.5rem; }
           .team-stat-strip { display:none; }
         }
-        @media (max-width:600px) {
+        /* phone, either orientation: hide wide-screen columns */
+        @media (max-width:600px), (max-height:500px) and (orientation:landscape) {
+          .ts-table .p3 { display:none; }
+          .ts-table th, .ts-table td { min-width:34px; }
+          .ts-table th button { padding:.6rem .25rem; font-size:.48rem; }
+          .ts-table td { padding:.3rem; font-size:1.2rem; }
+          .ts-table .col-name { min-width:130px; width:auto; }
+          .hand { display:none; }
+        }
+        /* phone portrait: main stats only */
+        @media (max-width:600px) and (orientation:portrait) {
           .teams-page { padding:.5rem; }
-          .led-text { font-size:1rem; letter-spacing:2px; }
+          .ts-table .p2 { display:none; }
           .control-panel { flex-direction:column; align-items:stretch; }
           .arcade-select { min-width:unset; width:100%; }
-          .expand-btns { width:100%; }
-          .expand-btn { flex:1; font-size:.42rem; padding:.5rem; }
-          .thdr-code { font-size:.7rem; }
-          .attr-tooltip { display:none; }
+          .expand-btn { flex:1; }
+          .player { white-space:normal; }
+          .ts-table td.col-name { white-space:normal; }
         }
       `}</style>
     </div>

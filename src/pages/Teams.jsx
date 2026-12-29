@@ -230,14 +230,12 @@ export default function Teams() {
       allPages(() => supabase.rpc("get_roster_with_attributes", { season_lg: season })),
       stats("game_stats_skaters"),
       stats("game_stats_goalies"),
-      allPages(() => supabase.from("standings")
-        .select("team, season_rank, gp, w, l, t, otl, pts, gf, ga").eq("season", season)),
-      allPages(() => supabase.from("games").select("id, home, away, score_home, score_away").eq("lg", season).order("id")),
+      allPages(() => supabase.from("games").select("id, home, away, score_home, score_away, ot, mode").eq("lg", season).order("id")),
       playoffGames,
       playoffGoals,
       regularGoals,
     ])
-      .then(([roster, skaters, goalies, standings, games, po, goals, regGoals]) => {
+      .then(([roster, skaters, goalies, games, po, goals, regGoals]) => {
         // Drop rows filed under a game their team didn't play in
         const byId = new Map(games.map((g) => [String(g.id), g]));
         const valid = (r) => {
@@ -312,7 +310,7 @@ export default function Teams() {
               if (blank(entry.pos) && !blank(r.pos)) entry.pos = r.pos;
               if (blank(entry.hand) && !blank(r.hand)) entry.hand = r.hand;
             });
-            if (!stale) setData({ roster, skaters: keptSkaters, goalies: keptGoalies, standings, games, po, goals, regGoals, info });
+            if (!stale) setData({ roster, skaters: keptSkaters, goalies: keptGoalies, games, po, goals, regGoals, info });
           });
       })
       .catch((e) => { if (!stale) { setData(null); setError(e.message); } })
@@ -373,7 +371,24 @@ export default function Teams() {
     : withExtras(SKATER_COLS, sk.keys);
   const skLeaders = findLeaders(sk.teams, fromGoalLog ? SKATER_LEAD.filter((k) => k !== "ppg_avg") : SKATER_LEAD, false);
   const glLeaders = findLeaders(gl.teams, GOALIE_LEAD, true);
-  const standings = Object.fromEntries((data?.standings || []).map((x) => [x.team, x]));
+  // Records come from game results: 2 points a win, 1 for a tie or OT loss
+  const standings = {};
+  (data?.games || []).forEach((g) => {
+    if (g.score_home == null || g.score_away == null || !/^(season|reg|regular)/i.test(g.mode || "")) return;
+    [[g.home, g.score_home, g.score_away], [g.away, g.score_away, g.score_home]].forEach(([code, mine, theirs]) => {
+      const t = (standings[code] ||= { gp: 0, w: 0, l: 0, t: 0, otl: 0, pts: 0, gf: 0, ga: 0 });
+      const gf = Number(mine), ga = Number(theirs);
+      t.gp += 1; t.gf += gf; t.ga += ga;
+      if (gf > ga) { t.w += 1; t.pts += 2; }
+      else if (gf === ga) { t.t += 1; t.pts += 1; }
+      else if (Number(g.ot)) { t.otl += 1; t.pts += 1; }
+      else t.l += 1;
+    });
+  });
+  // rank by points, then wins, then goal difference
+  Object.values(standings)
+    .sort((a, b) => b.pts - a.pts || b.w - a.w || (b.gf - b.ga) - (a.gf - a.ga))
+    .forEach((t, i) => { t.season_rank = i + 1; });
 
   const rosters = {};
   (data?.roster || []).forEach((r) => {
@@ -438,7 +453,7 @@ export default function Teams() {
       <p className="source-note"><span className="leader-key">★</span> League leader for this season</p>
 
       {loading ? (
-        <div className="notice">LOADING ROSTERS & STATS...</div>
+        <div className="notice">LOADING STATS...</div>
       ) : error ? (
         <div className="notice">COULD NOT LOAD STATS: {error}</div>
       ) : !codes.length ? (

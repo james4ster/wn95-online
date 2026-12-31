@@ -1,5 +1,5 @@
 // Stats.jsx — Manager Stats + H2H + Team Stats
-import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef, Fragment  } from 'react';
 import { supabase } from '../utils/supabaseClient';
 import { useLeague } from '../components/LeagueContext';
 import Dashboard from './Dashboard';
@@ -2038,7 +2038,18 @@ function buildH2HStats(games, mgrANorm, mgrBNorm) {
   });
 
   const oppMap = new Map();
-  const sorted = [...relevant].sort((a, b) => (a.id || 0) - (b.id || 0));
+  const order = (g) => [
+    parseInt(String(g.lg).replace(/\D/g, ''), 10) || 0,
+    g._isPlayoff || PLAYOFF_VALS.has((g.mode || '').trim().toUpperCase()) ? 1 : 0,
+    g.round || 0,
+    g.game_number || 0,
+    g.id || 0,
+  ];
+  const sorted = [...relevant].sort((a, b) => {
+    const x = order(a), y = order(b);
+    const i = x.findIndex((v, n) => v !== y[n]);
+    return i === -1 ? 0 : x[i] - y[i];
+  });
 
   for (const g of sorted) {
     const hCoach = norm(g.coach_home || '');
@@ -2120,7 +2131,24 @@ function buildH2HStats(games, mgrANorm, mgrBNorm) {
       }
     }
 
-    row._results.push(res === 'OTW' ? 'W' : res);
+    const result = res === 'OTW' ? 'W' : res;
+    row._results.push(result);
+
+    row.history ??= [];
+    const prev = row.history[row.history.length - 1];
+    row.history.push({
+      key: `${g._isPlayoff ? 'po' : 's'}-${g.id}`,
+      isHome: aIsHome,
+      lg: g.lg,
+      type: g._isPlayoff ? `R${g.round} G${g.game_number}` : order(g)[1] ? 'PO' : 'REG',
+      myTeam: aIsHome ? g.home : g.away,
+      oppTeam: aIsHome ? g.away : g.home,
+      myScore,
+      oppScore,
+      res,
+      result,
+      streak: prev?.result === result ? prev.streak + 1 : 1,
+    });
   }
 
   const computeStreak = (results) => {
@@ -2523,6 +2551,36 @@ function PlayerStatsTable({ rows, sortKey, sortDir, onSort }) {
   );
 }
 
+function H2HHistory({ games }) {
+  const cell = { padding: '.25rem .8rem', textAlign: 'left', whiteSpace: 'nowrap' };
+  return (
+    <div style={{ position: 'sticky', left: 0, width: 'fit-content', maxWidth: '100vw', maxHeight: 360, overflow: 'auto', padding: '.5rem 1rem 1rem', borderLeft: '3px solid #FF8C00' }}>
+      <table style={{ borderCollapse: 'collapse', fontFamily: "'VT323', monospace", fontSize: 20, color: 'rgba(255,255,255,.82)' }}>
+        <thead>
+          <tr style={{ color: 'rgba(255,255,255,.4)' }}>
+            {['SEASON', 'GAME', 'MATCHUP', 'RESULT', 'STREAK'].map((h) => <th key={h} style={cell}>{h}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {[...games].reverse().map((g) => (
+            <tr key={g.key} style={{ borderTop: '1px solid rgba(255,255,255,.07)' }}>
+              <td style={cell}>{g.lg}</td>
+              <td style={g.type === 'REG' ? cell : { ...cell, color: '#FFD700' }}>{g.type}</td>
+              <td style={cell}>
+                {g.isHome
+                  ? `${g.oppTeam} ${g.oppScore} @ ${g.myScore} ${g.myTeam}`
+                  : `${g.myTeam} ${g.myScore} @ ${g.oppScore} ${g.oppTeam}`}
+              </td>
+              <td style={{ ...cell, color: streakColor(g.result) }}>{g.res}</td>
+              <td style={{ ...cell, color: streakColor(g.result) }}>{g.result}{g.streak}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 // ─── Shared table renderer ────────────────────────────────────────────────
 function StatsTable({
   cols,
@@ -2578,6 +2636,7 @@ function StatsTable({
   // We use a ref on the table and measure actual th widths after render
   const tableRef = useRef(null);
   const [stickyLeftPx, setStickyLeftPx] = useState([0, 0]);
+  const [openOpp, setOpenOpp] = useState(null);
   useEffect(() => {
     if (!hasStickyCols || !tableRef.current) return;
     const ths = tableRef.current.querySelectorAll('thead tr:last-child th');
@@ -2674,9 +2733,11 @@ function StatsTable({
             discordName && norm(discordName) === norm(displayName);
 
           return (
+            <Fragment key={isH2H ? row.oppNorm : isTeam ? row.team : row.mgr}>
             <tr
-              key={isH2H ? row.oppNorm : isTeam ? row.team : row.mgr}
               className={`sp-row ${idx % 2 === 0 ? 'sp-even' : 'sp-odd'}`}
+              onClick={isH2H ? () => setOpenOpp(openOpp === row.oppNorm ? null : row.oppNorm) : undefined}
+              style={isH2H ? { cursor: 'pointer' } : undefined}
             >
               {cols.map((col, ci) => {
                 const uniqKey = col.key + '-' + col.group;
@@ -2755,11 +2816,13 @@ function StatsTable({
                           </div>
                         )}
                         <div className="td-mgr-names">
-                          <span className="td-mgrname">{displayName}</span>
+                        <span className="td-mgrname">
+                            {isH2H && (openOpp === row.oppNorm ? '▾ ' : '▸ ')}
+                            {displayName}
+                          </span>
                           {discordName && (
                             <span
                               className="td-discord"
-                              style={{ opacity: discordIsSame ? 0.3 : 0.85 }}
                             >
                               @{discordName}
                             </span>
@@ -2829,8 +2892,16 @@ function StatsTable({
                   </td>
                 );
               })}
-            </tr>
-          );
+              </tr>
+              {isH2H && openOpp === row.oppNorm && (
+                <tr>
+                  <td colSpan={cols.length} style={{ padding: 0 }}>
+                    <H2HHistory games={row.history} />
+                  </td>
+                </tr>
+              )}
+              </Fragment>
+            );
         })}
       </tbody>
     </table>
@@ -3355,8 +3426,8 @@ setAllTimeTeamStatsRows(enrichedAllTimeTeamStats);
           mode: 'playoff',
           home: g.team_code_a,
           away: g.team_code_b,
-          coach_home: teamCoachMap.get(g.team_code_a?.trim().toUpperCase()) || '',
-          coach_away: teamCoachMap.get(g.team_code_b?.trim().toUpperCase()) || '',
+          coach_home: teamSeasonCoachMap.get(`${g.team_code_a?.trim().toUpperCase()}|${g.lg}`) || teamCoachMap.get(g.team_code_a?.trim().toUpperCase()) || '',
+          coach_away: teamSeasonCoachMap.get(`${g.team_code_b?.trim().toUpperCase()}|${g.lg}`) || teamCoachMap.get(g.team_code_b?.trim().toUpperCase()) || '',
           score_home: g.team_a_score,
           score_away: g.team_b_score,
           ot: 0,
@@ -4490,7 +4561,7 @@ setAllTimeTeamStatsRows(enrichedAllTimeTeamStats);
         .td-avatar-fb{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(135,206,235,.12);border:1.5px solid rgba(135,206,235,.28);font-family:'Press Start 2P',monospace;font-size:8px;color:#87CEEB;flex-shrink:0;}
         .td-mgr-names{display:flex;flex-direction:column;gap:1px;overflow:hidden;}
         .td-mgrname{font-family:'Press Start 2P',monospace;font-size:11px;color:rgba(255,255,255,.9);letter-spacing:.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px;transition:color .1s,text-shadow .1s;}
-        .td-discord{font-family:'VT323',monospace;font-size:15px;color:rgba(114,137,218,.8);letter-spacing:.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px;}
+        .td-discord{font-family:'VT323',monospace;font-size:17px;color:#A5B4FC;
         .td-rank{font-family:'Press Start 2P',monospace;font-size:11px;color:rgba(255,255,255,.22);transition:color .1s;}
         .td-val{transition:color .1s;}
         .td-champ{font-size:16px;}

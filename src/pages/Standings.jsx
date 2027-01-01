@@ -780,6 +780,27 @@ function computeClinchElim(sortedStandings, playoffTeams) {
   return { clinched, eliminated };
 }
 
+// Seeds that can no longer change. standings must be in tiebreaker order.
+function computeSeedLocks(standings, playoffTeams) {
+  const locks = new Map();
+  if (!playoffTeams || standings.some((s) => s.maxPts == null)) return locks;
+
+  // A points tie is final only when everyone who could land on that total is done
+  const tieSettled = (pts) =>
+    standings.every((s) => s.gr === 0 || s.pts > pts || s.maxPts < pts);
+
+  standings.slice(0, playoffTeams).forEach((team, i) => {
+    const locked = standings.every((other, j) => {
+      if (i === j) return true;
+      const [hi, lo] = i < j ? [team, other] : [other, team];
+      return hi.pts > lo.maxPts || (hi.pts === lo.pts && tieSettled(hi.pts));
+    });
+    if (locked) locks.set(team.team, i + 1);
+  });
+
+  return locks;
+}
+
 //Strenth of Schedule function
 function computeSOS(teamCode, allTeams, rsGamesVs, playedGames, standingsMap) {
   if (!rsGamesVs || allTeams.length === 0) return { sos: null, opponents: [] };
@@ -1216,6 +1237,11 @@ export default function Standings() {
   
     return { clinched, eliminated, clinchNumber };
   }, [defaultSorted, playoffTeams]);
+
+  const seedLocks = useMemo(
+    () => computeSeedLocks(defaultSorted, playoffTeams),
+    [defaultSorted, playoffTeams]
+  );
 
   const tiedPtsSet = useMemo(() => {
     const ptsCounts = {};
@@ -1682,6 +1708,7 @@ export default function Standings() {
                         const isTied = tiedPtsSet.has(Number(s.pts));
                         const isClinched = clinched.has(s.team);
                         const isElim = eliminated.has(s.team);
+                        const lockedSeed = seedLocks.get(s.team);
                         const rowClass = [
                           idx % 2 === 0 ? 'even-row' : 'odd-row',
                           playoffTeams && s._sortRank <= playoffTeams
@@ -1726,7 +1753,21 @@ export default function Standings() {
                               }}
                             >
                               <td className="rank-cell">
-                                <span className="rank-badge">{idx + 1}</span>
+                              <span className="rank-wrap">
+                                  <span className="rank-badge">{idx + 1}</span>
+                                  {lockedSeed && (
+                                    <span
+                                      className={`seed-mark ${lockedSeed === 1 ? 'trophy' : ''}`}
+                                      title={
+                                        lockedSeed === 1
+                                          ? "Clinched Presidents' Trophy"
+                                          : `Locked into seed #${lockedSeed}`
+                                      }
+                                    >
+                                      {lockedSeed === 1 ? '🏆' : '🔒'}
+                                    </span>
+                                  )}
+                                </span>
                               </td>
                               <td className="team-cell">
                                 <div className="row-banner-overlay">
@@ -2037,6 +2078,7 @@ export default function Standings() {
           gaPerG={gaPerG}
           sosData={sosData}
           tiebreakerRuleset={tiebreakerRuleset}
+          seedLocks={seedLocks}
         />
       )}
 
@@ -2112,6 +2154,9 @@ export default function Standings() {
         .arcade-table td { padding:.25rem .5rem; text-align:center; font-size:1.2rem; color:#E0E0E0; border-bottom:1px solid rgba(255,140,0,.2); letter-spacing:1px; position:relative; }
         .arcade-table .rank-cell { font-family:'Press Start 2P',monospace; font-size:.9rem; color:#FF8C00; font-weight:bold; text-shadow:0 0 5px #FF8C00; position:relative; z-index:10; white-space:nowrap; }
         .rank-badge { display:inline-block; min-width:34px; text-align:center; background:#111; color:#ffb300; border:1px solid #ffb300; border-radius:6px; padding:.38rem .65rem; font-weight:700; }
+        .rank-wrap { display:inline-block; }
+        .seed-mark { position:absolute; top:2px; right:2px; font-family:sans-serif; font-size:.6rem; line-height:1; opacity:.8; text-shadow:none; cursor:help; }
+        .seed-mark.trophy { font-size:.75rem; opacity:1; filter:drop-shadow(0 0 4px rgba(255,215,0,.8)); }
         .arcade-table th:last-child { border-right:none; }
         .arcade-table th:hover:not(.rank-column) { background:linear-gradient(180deg,#FF8C00 0%,#FF8C00 100%); transform:translateY(-2px); }
         .arcade-table th.sorted-column { background:linear-gradient(180deg,#FF8C00 0%,#FFA500 100%); }

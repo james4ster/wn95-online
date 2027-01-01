@@ -722,6 +722,7 @@ export default function FullScreenStandingsModal({
   gaPerG,
   sosData,
   tiebreakerRuleset,
+  seedLocks,
 }) {
   const [sortConfig, setSortConfig] = useState({
     key: 'default',
@@ -934,6 +935,7 @@ export default function FullScreenStandingsModal({
                   {group.teams.map((s, idx) => {
                     const isClinched = clinched.has(s.team);
                     const isElim = eliminated.has(s.team);
+                    const lockedSeed = seedLocks?.get(s.team);
                     const isTied = tiedPtsSet.has(Number(s.pts));
                     const isPlayoff =
                       playoffTeams && s._sortRank <= playoffTeams;
@@ -952,7 +954,19 @@ export default function FullScreenStandingsModal({
                         >
                           {/* Rank */}
                           <td className="fsm-td fsm-td-rank">
-                            <span className="fsm-rank-badge">{idx + 1}</span>
+                          <span className="fsm-rank-badge">{idx + 1}</span>
+                            {lockedSeed && (
+                              <span
+                                className={`fsm-seed-mark ${lockedSeed === 1 ? 'trophy' : ''}`}
+                                title={
+                                  lockedSeed === 1
+                                    ? "Clinched Presidents' Trophy"
+                                    : `Locked into seed #${lockedSeed}`
+                                }
+                              >
+                                {lockedSeed === 1 ? '🏆' : '🔒'}
+                              </span>
+                            )}
                           </td>
 
                           {/* Team */}
@@ -984,17 +998,7 @@ export default function FullScreenStandingsModal({
                                   {s.team}
                                 </div>
                               </div>
-                              <span
-                                className={`fsm-team-code ${
-                                  isClinched
-                                    ? 'fsm-code-clinched'
-                                    : isElim
-                                    ? 'fsm-code-elim'
-                                    : ''
-                                }`}
-                              >
-                                {s.team}
-                              </span>
+                              
                             </div>
                           </td>
 
@@ -1436,6 +1440,8 @@ export default function FullScreenStandingsModal({
           box-shadow: 0 0 4px rgba(0,221,96,.5);
         }
         .fsm-elim { opacity: .6; filter: saturate(.45); }
+        .fsm-seed-mark { position:absolute; top:1px; right:3px; font-size:.5rem; line-height:1; opacity:.8; }
+        .fsm-seed-mark.trophy { font-size:.6rem; opacity:1; filter:drop-shadow(0 0 3px rgba(255,215,0,.8)); }
 
 
         @media (max-width: 932px) {

@@ -51,46 +51,40 @@ function useChampionsData() {
 
       // 3. For each season, grab playoff_games to find runner-up
       const lgList = seasons.map(s => s.lg)
-      const { data: playoffGames } = await supabase
-        .from('playoff_games')
-        .select('lg, round, series_number, team_code_a, team_code_b, team_a_score, team_b_score, series_length')
-        .in('lg', lgList)
-        .not('team_a_score', 'is', null)
-
-      // Group playoff games by lg
-      const gamesByLg = {}
-      playoffGames?.forEach(g => {
-        if (!gamesByLg[g.lg]) gamesByLg[g.lg] = []
-        gamesByLg[g.lg].push(g)
-      })
-
-      // For each lg, find the final series (max round, series_number = 1)
-      // and determine the runner-up (team that lost)
-      function getRunnerUp(lg, championAbr) {
-        const games = gamesByLg[lg] || []
-        if (!games.length) return null
-        const maxRound = Math.max(...games.map(g => g.round))
-        const finalGames = games.filter(g => g.round === maxRound && g.series_number === 1)
-        if (!finalGames.length) return null
-
-        // Compute wins per team in the final series
-        let winsA = 0, winsB = 0
-        const { team_code_a, team_code_b, series_length = 7 } = finalGames[0]
-        const needed = Math.ceil(series_length / 2)
-
-        finalGames.forEach(g => {
-          if ((g.team_a_score ?? 0) > (g.team_b_score ?? 0)) winsA++
-          else winsB++
-        })
-
-        // Runner-up is the loser
-        if (winsA >= needed) return team_code_b
-        if (winsB >= needed) return team_code_a
-        // Series still in progress — return whichever isn't the champion
-        return team_code_a === championAbr ? team_code_b : team_code_a
-      }
-
-      // 4. Build champion rows
+            // One query per season so Supabase's 1000-row cap can't truncate results
+            const results = await Promise.all(lgList.map(lg =>
+              supabase
+                .from('playoff_games')
+                .select('lg, round, series_number, team_code_a, team_code_b, team_a_score, team_b_score, series_length')
+                .eq('lg', lg)
+                .not('team_a_score', 'is', null)
+            ))
+      
+            const gamesByLg = {}
+            lgList.forEach((lg, i) => { gamesByLg[lg] = results[i].data || [] })
+      
+            function getRunnerUp(lg, championAbr) {
+              const games = gamesByLg[lg] || []
+              if (!games.length) return null
+              const maxRound = Math.max(...games.map(g => g.round))
+              const final = games.find(g => g.round === maxRound && g.series_number === 1)
+              if (!final) return null
+              return final.team_code_a === championAbr ? final.team_code_b : final.team_code_a
+            }
+      
+            // Champion's W-L across every playoff round
+            function getRecord(lg, abr) {
+              let w = 0, l = 0
+              ;(gamesByLg[lg] || []).forEach(g => {
+                const isA = g.team_code_a === abr
+                if (!isA && g.team_code_b !== abr) return
+                const aWon = (g.team_a_score ?? 0) > (g.team_b_score ?? 0)
+                if (isA === aWon) w++; else l++
+              })
+              return w || l ? `${w}-${l}` : null
+            }
+      
+            // 4. Build champion rows
       const champRows = seasons.map(season => {
         const champTeam =
           managerToTeam[`${season.season_champion_manager_id}__${season.lg}`] ||
@@ -125,6 +119,7 @@ function useChampionsData() {
           championName: champTeam.team,
           runnerUpAbr,
           runnerUpName: ruTeam?.team || runnerUpAbr,
+          playoffRecord: getRecord(season.lg, championAbr),
           seriesResult,
         }
       }).filter(Boolean)
@@ -215,195 +210,119 @@ function TrophyHero({ prefix }) {
   )
 }
 
+function CardLogo({ abr, size, style }) {
+  return (
+    <div style={{ width: size, height: size, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <img
+        src={`/assets/teamLogos/${abr}.png`}
+        alt=""
+        style={{ width: '100%', height: '100%', objectFit: 'contain', ...style }}
+        onError={e => {
+          e.currentTarget.style.display = 'none'
+          e.currentTarget.nextSibling.style.display = 'block'
+        }}
+      />
+      <span style={{ display: 'none', fontFamily: '"Press Start 2P",monospace', fontSize: 10, color: '#aaa' }}>{abr}</span>
+    </div>
+  )
+}
+
 function ChampionCard({ row, index, onShowBracket }) {
   const isLatest = index === 0
-  const acc = isLatest ? '#FFD700' : 'rgba(255,215,0,.55)'
+  const pixel = '"Press Start 2P",monospace'
 
   return (
-    <div style={{
-      position: 'relative',
-      borderRadius: 12,
-      overflow: 'hidden',
-      border: `1px solid ${isLatest ? 'rgba(255,215,0,.35)' : 'rgba(255,255,255,.07)'}`,
-      background: '#07071a',
-      marginBottom: '1.25rem',
-    }}>
+    <article
+      className={`champ-card${isLatest ? ' champ-latest' : ''}`}
+      style={{
+        position: 'relative',
+        borderRadius: 14,
+        overflow: 'hidden',
+        border: isLatest ? '2px solid rgba(255,215,0,.65)' : '1px solid rgba(255,215,0,.16)',
+        background: '#07071a',
+        marginBottom: isLatest ? '2rem' : '1.25rem',
+      }}
+    >
+      <style>{`
+        .champ-card { transition: transform .18s, box-shadow .18s; }
+        .champ-card:hover { transform: translateY(-3px); box-shadow: 0 10px 34px rgba(255,215,0,.14); }
+        .champ-latest { box-shadow: 0 0 40px rgba(255,215,0,.18); }
+        .champ-latest::after {
+          content: ''; position: absolute; top: 0; bottom: 0; left: -40%; width: 25%;
+          background: linear-gradient(100deg,transparent,rgba(255,236,150,.16),transparent);
+          transform: skewX(-18deg); animation: champShine 5s ease-in-out infinite; pointer-events: none; z-index: 3;
+        }
+        @keyframes champShine { 0%, 60% { left: -40%; } 100% { left: 130%; } }
+        @media (prefers-reduced-motion: reduce) {
+          .champ-card { transition: none; }
+          .champ-latest::after { animation: none; display: none; }
+        }
+      `}</style>
 
-      {/* Banner as background */}
-      <div style={{ position: 'relative', minHeight: isLatest ? 110 : 72 }}>
-        <img
-          src={`/assets/banners/${row.championAbr}.png`}
-          alt=""
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            width: '100%',
-            height: '100%',
-            objectFit: 'cover',
-            opacity: 0.55,
-            filter: 'saturate(1.8) brightness(1.1)',
-          }}
-          onError={e => { e.currentTarget.style.display = 'none' }}
-        />
+      <img
+        src={`/assets/banners/${row.championAbr}.png`}
+        alt=""
+        aria-hidden="true"
+        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: .5, filter: 'saturate(1.8)' }}
+        onError={e => { e.currentTarget.style.display = 'none' }}
+      />
+      <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(90deg,rgba(4,4,18,.35),rgba(4,4,18,.75) 55%,rgba(4,4,18,.92))' }} />
 
-        {/* Gradient overlay — left stays readable, right fades to dark */}
-        <div style={{
-          position: 'absolute',
-          inset: 0,
-          background: 'linear-gradient(90deg, rgba(4,4,18,.05) 0%, rgba(4,4,18,.3) 50%, rgba(4,4,18,.75) 100%)',
-        }} />
-        <div style={{
-          position: 'absolute',
-          inset: 0,
-          bbackground: 'linear-gradient(180deg,transparent 60%,rgba(4,4,18,.7) 100%)',
-        }} />
-
-        {/* Content row */}
-        <div style={{
-          position: 'relative',
-          zIndex: 2,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '1.5rem',
-          padding: isLatest ? '1.5rem 1.5rem 1.25rem' : '1rem 1.25rem',
-        }}>
-
-          {/* Champion logo */}
-          <div style={{
-            flexShrink: 0,
-            width: isLatest ? 150 : 108,
-            height: isLatest ? 150 : 108,
-            borderRadius: 10,
-            background: 'rgba(255,255,255,.04)',
-            border: `1px solid ${isLatest ? 'rgba(255,215,0,.3)' : 'rgba(255,255,255,.1)'}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: isLatest ? '0 0 30px rgba(255,215,0,.2), 0 0 60px rgba(255,215,0,.08)' : 'none',
-          }}>
-            <img
-              src={`/assets/teamLogos/${row.championAbr}.png`}
-              alt={row.championName}
-              style={{
-                width: isLatest ? 124 : 88,
-                height: isLatest ? 124 : 88,
-                objectFit: 'contain',
-                filter: isLatest
-                  ? 'drop-shadow(0 0 14px rgba(255,215,0,.5)) drop-shadow(0 0 28px rgba(255,215,0,.2))'
-                  : 'drop-shadow(0 0 6px rgba(255,215,0,.2))',
-              }}
-              onError={e => {
-                e.currentTarget.style.display = 'none'
-                e.currentTarget.nextSibling.style.display = 'flex'
-              }}
-            />
-            <div style={{
-              display: 'none',
-              fontFamily: '"Press Start 2P",monospace',
-              fontSize: 10,
-              color: 'rgba(255,255,255,.3)',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: '100%',
-              height: '100%',
-            }}>{row.championAbr}</div>
-          </div>
-
-          {/* Champion info */}
-          <div style={{ flex: 1, minWidth: 0 }}>
-            {/* Season badge */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '.5rem', marginBottom: '.5rem', flexWrap: 'wrap' }}>
-              <span style={{
-                fontFamily: '"Press Start 2P",monospace',
-                fontSize: isLatest ? 11 : 8,
-                color: acc,
-                letterSpacing: 2,
-                textShadow: `0 0 10px ${acc}88`,
-              }}>{row.lg}</span>
-              
-            </div>
-
-            {/* Champion name */}
-            <div style={{
-              fontFamily: '"Press Start 2P",monospace',
-              fontSize: isLatest ? 13 : 9,
-              color: '#fff',
-              letterSpacing: 1,
-              lineHeight: 1.7,
-              marginBottom: '.5rem',
-              textShadow: '0 0 20px rgba(255,255,255,.15)',
-            }}>{row.championName}</div>
-
-            {/* Runner up */}
-            {row.runnerUpAbr && (
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '.5rem',
-                marginTop: '.7rem',
-              }}>
-                <img
-                  src={`/assets/teamLogos/${row.runnerUpAbr}.png`}
-                  alt=""
-                  aria-hidden="true"
-                  style={{
-                    width: 22,
-                    height: 22,
-                    objectFit: 'contain',
-                    filter: 'grayscale(.5)',
-                    opacity: .65,
-                  }}
-                  onError={e => { e.currentTarget.style.display = 'none' }}
-                />
-                <span style={{
-                  fontFamily: '"VT323",monospace',
-                  fontSize: 17,
-                  color: 'rgba(255,255,255,.4)',
-                  letterSpacing: .5,
-                }}>
-                  Runner-up: {row.runnerUpName}
-                  {row.seriesResult ? ` · ${row.seriesResult}` : ''}
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* Show bracket button */}
+      <div style={{ position: 'relative', zIndex: 2 }}>
+        {/* Season header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', padding: '.8rem 1.25rem 0' }}>
+          <span style={{ fontFamily: pixel, fontSize: isLatest ? 14 : 11, color: '#FFD700', textShadow: '0 0 12px rgba(255,215,0,.6)', lineHeight: 1.7 }}>
+          {row.lg}
+          </span>
           <button
             onClick={() => onShowBracket(row.lg)}
-            style={{
-              flexShrink: 0,
-              fontFamily: '"Press Start 2P",monospace',
-              fontSize: 8,
-              color: 'rgba(255,140,0,.7)',
-              background: 'rgba(255,140,0,.07)',
-              border: '1px solid rgba(255,140,0,.2)',
-              borderRadius: 6,
-              padding: '.4rem .65rem',
-              cursor: 'pointer',
-              letterSpacing: 1,
-              lineHeight: 1.7,
-              transition: 'all .15s',
-              whiteSpace: 'nowrap',
-            }}
-            onMouseEnter={e => {
-              e.currentTarget.style.background = 'rgba(255,140,0,.14)'
-              e.currentTarget.style.borderColor = 'rgba(255,140,0,.4)'
-              e.currentTarget.style.color = '#FF8C00'
-            }}
-            onMouseLeave={e => {
-              e.currentTarget.style.background = 'rgba(255,140,0,.07)'
-              e.currentTarget.style.borderColor = 'rgba(255,140,0,.2)'
-              e.currentTarget.style.color = 'rgba(255,140,0,.7)'
-            }}
             aria-label={`View ${row.lg} playoff bracket`}
-          >
-            🏒<br/>BRACKET
-          </button>
+            style={{
+              flexShrink: 0, fontFamily: pixel, fontSize: 8, color: '#FF9D2E', cursor: 'pointer',
+              background: 'rgba(0,0,0,.55)', border: '1px solid rgba(255,140,0,.45)', borderRadius: 6, padding: '.55rem .7rem',
+            }}
+          >🏒 BRACKET</button>
         </div>
+
+        {/* Matchup */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '1.25rem', padding: '1rem 1.25rem 1.25rem' }}>
+
+                    {/* Champion */}
+                    <div style={{ flex: '1 1 100%', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'clamp(1rem,3vw,2rem)', minWidth: 0 }}>
+            <CardLogo
+              abr={row.championAbr}
+              size={isLatest ? 'clamp(150px,30vw,230px)' : 'clamp(110px,22vw,160px)'}
+              style={{ filter: 'drop-shadow(0 0 22px rgba(255,215,0,.65)) drop-shadow(0 0 48px rgba(255,215,0,.25))' }}
+            />
+            <div style={{
+              flex: '1 1 220px', minWidth: 0,
+              fontFamily: pixel,
+              fontSize: isLatest ? 'clamp(16px,2.6vw,24px)' : 'clamp(13px,2vw,18px)',
+              color: '#fff', lineHeight: 1.7,
+              textShadow: '0 3px 10px #000, 0 0 24px rgba(255,215,0,.3)',
+            }}>
+              {row.championName}{' '}
+              {row.playoffRecord && (
+                <span style={{ color: '#FFD700', whiteSpace: 'nowrap', fontSize: '.7em' }}>({row.playoffRecord})</span>
+              )}
+            </div>
+          </div>
+        </div>
+
+{/* Runner-up */}
+{row.runnerUpAbr && (
+  <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '.6rem', padding: '0 1rem .8rem', marginTop: '-.5rem' }}>
+    <div style={{ minWidth: 0, textAlign: 'right' }}>
+      <div style={{ fontFamily: '"VT323",monospace', fontSize: 16, color: '#C0C8DC' }}>Runner-up</div>
+      <div style={{ fontFamily: pixel, fontSize: isLatest ? 10 : 9, color: 'rgba(255,255,255,.8)', lineHeight: 1.7, textShadow: '0 2px 8px #000' }}>
+        {row.runnerUpName}
       </div>
     </div>
+    <CardLogo abr={row.runnerUpAbr} size={isLatest ? 52 : 42} />
+  </div>
+)}
+</div>
+    </article>
   )
 }
 
